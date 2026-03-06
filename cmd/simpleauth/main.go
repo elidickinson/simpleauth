@@ -391,6 +391,10 @@ func main() {
 		log.Fatal(err)
 	}
 
+	if os.Getenv("SIMPLEAUTH_SECRET") == "" {
+		log.Printf("WARNING: Using secret from file (%s). If running in a container, the secret will change on restart and invalidate all sessions. Set SIMPLEAUTH_SECRET env var for persistent sessions.", *secretPath)
+	}
+
 	if verbose {
 		log.Printf("Loaded %d users", len(cryptedPasswords))
 		if usersEnv != "" {
