@@ -174,6 +174,7 @@ Simpleauth supports these environment variables for configuration:
 | `SIMPLEAUTH_USERS` | (none) | No | Users in format `user1:hash1,user2:hash2` (hashes must be pre-generated) |
 | `SIMPLEAUTH_LISTEN` | `:8080` | No | Bind address for incoming connections |
 | `SIMPLEAUTH_LIFESPAN` | `2400h` | No | Token validity period (e.g., `24h`, `168h`, `7d`) |
+| `SIMPLEAUTH_COOKIE_EXPIRATION` | (same as lifespan) | No | Cookie `Max-Age` duration (e.g., `720h`). Defaults to `SIMPLEAUTH_LIFESPAN` if not set |
 | `SIMPLEAUTH_COOKIE_NAME` | `__Http-simpleauth-token` | No | Custom authentication cookie name |
 | `SIMPLEAUTH_PASSWORD_FILE` | `/run/secrets/passwd` | No | Path to password file (alternative to `SIMPLEAUTH_USERS`) |
 | `SIMPLEAUTH_SECRET_FILE` | `/run/secrets/simpleauth.key` | No | Path to secret file (alternative to `SIMPLEAUTH_SECRET`) |

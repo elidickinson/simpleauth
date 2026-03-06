@@ -125,6 +125,7 @@ func getPasswords(passwordPath string, usersEnv string) (map[string]string, erro
 
 var startTime = time.Now()
 var lifespan time.Duration
+var cookieExpiration time.Duration
 var cryptedPasswords map[string]string
 var loginHtml []byte
 var verbose bool
@@ -209,7 +210,7 @@ func rootHandler(w http.ResponseWriter, req *http.Request) {
 
 			// Build Set-Cookie header with standard attributes
 			cookieValue := fmt.Sprintf("%s=%s; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=%d",
-				cookieName, t.String(), int(lifespan.Seconds()))
+				cookieName, t.String(), int(cookieExpiration.Seconds()))
 
 			// Add domain if Caddy specified one (via header_up)
 			if domain := req.Header.Get("X-Simpleauth-Domain"); domain != "" {
@@ -338,6 +339,11 @@ func main() {
 		getEnvWithFallback("SIMPLEAUTH_HTML_PATH", "web"),
 		"Path to HTML files",
 	)
+	cookieExpirationStr := flag.String(
+		"cookie-expiration",
+		getEnvWithFallback("SIMPLEAUTH_COOKIE_EXPIRATION", ""),
+		"How long the cookie persists in the browser (e.g., 720h). Defaults to lifespan value if not set",
+	)
 	flag.BoolVar(
 		&verbose,
 		"verbose",
@@ -354,6 +360,16 @@ func main() {
 	lifespan, err = time.ParseDuration(*lifespanStr)
 	if err != nil {
 		log.Fatalf("Invalid lifespan duration: %v", err)
+	}
+
+	// Parse cookie expiration (defaults to lifespan if not set)
+	if *cookieExpirationStr != "" {
+		cookieExpiration, err = time.ParseDuration(*cookieExpirationStr)
+		if err != nil {
+			log.Fatalf("Invalid cookie expiration duration: %v", err)
+		}
+	} else {
+		cookieExpiration = lifespan
 	}
 
 	// Load passwords from file or environment
