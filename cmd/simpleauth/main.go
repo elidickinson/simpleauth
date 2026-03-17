@@ -8,13 +8,14 @@ import (
 	"fmt"
 	"io/ioutil"
 	"log"
+	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path"
 	"strings"
 	"time"
 
+	"git.woozle.org/neale/simpleauth/pkg/ipallow"
 	"git.woozle.org/neale/simpleauth/pkg/token"
 	"github.com/GehirnInc/crypt"
 	_ "github.com/GehirnInc/crypt/sha256_crypt"
@@ -23,8 +24,10 @@ import (
 const DefaultCookieName = "__Http-simpleauth-token"
 
 var (
-	secret    []byte
-	cookieName string
+	secret           []byte
+	cookieName       string
+	ipAllowlist      *ipallow.Allowlist // nil if feature disabled
+	ipAllowlistUsers map[string]bool    // usernames that trigger IP allowlisting
 )
 
 // getEnvWithFallback returns environment value or fallback to default
@@ -141,6 +144,17 @@ func debugf(fmt string, v ...any) {
 	}
 }
 
+func clientIP(req *http.Request) string {
+	if ip := req.Header.Get("X-Real-IP"); ip != "" {
+		return ip
+	}
+	host, _, err := net.SplitHostPort(req.RemoteAddr)
+	if err != nil {
+		return req.RemoteAddr
+	}
+	return host
+}
+
 func authenticationValid(username, password string) bool {
 	c := crypt.SHA256.New()
 	if crypted, ok := cryptedPasswords[username]; ok {
@@ -187,6 +201,15 @@ func usernameIfAuthenticated(req *http.Request) string {
 		debugf("no cookies")
 	}
 
+	// Check IP allowlist
+	if ipAllowlist != nil {
+		ip := clientIP(req)
+		if username := ipAllowlist.Check(ip); username != "" {
+			debugf("ip allowlist match ip:%s username:%s", ip, username)
+			return username
+		}
+	}
+
 	return ""
 }
 
@@ -217,6 +240,13 @@ func rootHandler(w http.ResponseWriter, req *http.Request) {
 			}
 
 			w.Header().Set("Set-Cookie", cookieValue)
+
+			// Add client IP to allowlist if this user triggers it
+			if ipAllowlist != nil && ipAllowlistUsers[username] {
+				ip := clientIP(req)
+				ipAllowlist.Add(ip, username)
+				log.Printf("ip allowlisted ip:%s username:%s", ip, username)
+			}
 		} else {
 			// This is the only time simpleauth returns 200
 			// That will cause Caddy to proceed with the original request
@@ -229,33 +259,12 @@ func rootHandler(w http.ResponseWriter, req *http.Request) {
 		// which needs these headers to set the cookie and try again.
 	}
 
-	// Extract client IP for logging
-	clientIP := req.Header.Get("X-Real-IP")
-	if clientIP == "" {
-		clientIP = req.RemoteAddr
-	}
-	forwardedFor := req.Header.Get("X-Forwarded-For")
-
 	// Log authentication attempt in verbose mode
 	if verbose {
+		addr := clientIP(req)
+		forwardedFor := req.Header.Get("X-Forwarded-For")
 		debugf("auth attempt - client:%s forwarded:%s method:%s path:%s login:%v status:%s",
-			clientIP, forwardedFor, req.Method, req.URL.Path, login, status)
-	}
-
-	forwardedMethod := req.Header.Get("X-Forwarded-Method")
-	forwardedURL := url.URL{
-		Scheme: req.Header.Get("X-Forwarded-Proto"),
-		Host:   req.Header.Get("X-Forwarded-Host"),
-		Path:   req.Header.Get("X-Forwarded-Uri"),
-		User:   url.UserPassword(username, ""),
-	}
-
-	// Log the request
-	if false {
-		log.Printf("%s %s %s login:%v %s",
-			clientIP, forwardedMethod, forwardedURL.String(),
-			login, status,
-		)
+			addr, forwardedFor, req.Method, req.URL.Path, login, status)
 	}
 
 	w.Header().Set("Content-Type", "text/html")
@@ -292,6 +301,10 @@ func healthHandler(w http.ResponseWriter, req *http.Request) {
 		"users":      len(cryptedPasswords),
 		"secret_set": len(secret) >= 64,
 		"uptime":     time.Since(startTime).String(), // Actual uptime
+	}
+
+	if ipAllowlist != nil {
+		status["allowlisted_ips"] = ipAllowlist.Len()
 	}
 
 	// If no users configured, mark as unhealthy
@@ -387,6 +400,30 @@ func main() {
 		} else {
 			log.Printf("Using secret file: %s", *secretPath)
 		}
+	}
+
+	// IP allowlist configuration
+	if ipUsers := os.Getenv("SIMPLEAUTH_IP_ALLOWLIST_USERS"); ipUsers != "" {
+		ipTTLStr := getEnvWithFallback("SIMPLEAUTH_IP_TTL", "24h")
+		ipTTL, err := time.ParseDuration(ipTTLStr)
+		if err != nil {
+			log.Fatalf("Invalid SIMPLEAUTH_IP_TTL: %v", err)
+		}
+
+		ipAllowlistUsers = make(map[string]bool)
+		for _, u := range strings.Split(ipUsers, ",") {
+			u = strings.ToLower(strings.TrimSpace(u))
+			if u == "" {
+				continue
+			}
+			if _, ok := cryptedPasswords[u]; !ok {
+				log.Fatalf("SIMPLEAUTH_IP_ALLOWLIST_USERS references unknown user: %s", u)
+			}
+			ipAllowlistUsers[u] = true
+		}
+
+		ipAllowlist = ipallow.New(ipTTL)
+		log.Printf("IP allowlist enabled for users: %s (TTL: %s)", ipUsers, ipTTL)
 	}
 
 	http.HandleFunc("/", rootHandler)

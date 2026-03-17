@@ -179,6 +179,8 @@ Simpleauth supports these environment variables for configuration:
 | `SIMPLEAUTH_SECRET_FILE` | `/run/secrets/simpleauth.key` | No | Path to secret file (alternative to `SIMPLEAUTH_SECRET`) |
 | `SIMPLEAUTH_HTML_PATH` | `web` | No | Path to HTML template files |
 | `SIMPLEAUTH_VERBOSE` | `false` | No | Enable verbose logging for debugging |
+| `SIMPLEAUTH_IP_ALLOWLIST_USERS` | (none) | No | Comma-separated usernames that trigger IP allowlisting on login |
+| `SIMPLEAUTH_IP_TTL` | `24h` | No | How long an IP stays allowlisted (e.g., `12h`, `24h`) |
 
 **Note:** You must set `SIMPLEAUTH_SECRET` and either `SIMPLEAUTH_USERS` or `SIMPLEAUTH_PASSWORD_FILE` for the application to start properly.
 
