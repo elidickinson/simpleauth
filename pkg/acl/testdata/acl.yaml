@@ -5,7 +5,7 @@ groups:
     - bob
     - carol
 rules:
-  - url: ^https://example.org/public/
+  - url: ^https://example.com/public/
     action: public
   - url: ^https://example.com/private/
     users: *any

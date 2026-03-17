@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io/ioutil"
 	"log"
 	"net"
 	"net/http"
@@ -57,7 +56,7 @@ func getSecret(secretPath string) ([]byte, error) {
 		return nil, fmt.Errorf("secret not configured (no SIMPLEAUTH_SECRET env var and no file at %s): %w", secretPath, err)
 	}
 
-	content, err := ioutil.ReadFile(secretPath)
+	content, err := os.ReadFile(secretPath)
 	if err != nil {
 		return nil, err
 	}
@@ -139,12 +138,6 @@ var cryptedPasswords map[string]string
 var loginHtml []byte
 var verbose bool
 
-func debugln(v ...any) {
-	if verbose {
-		log.Println(v...)
-	}
-}
-
 func debugf(fmt string, v ...any) {
 	if verbose {
 		log.Printf(fmt, v...)
@@ -199,6 +192,7 @@ func usernameIfAuthenticated(req *http.Request) string {
 		if cookie.Name != cookieName {
 			continue
 		}
+		ncookies++
 		t, err := token.ParseString(cookie.Value)
 		if err != nil {
 			debugf("cookie %d parse error: %v", i, err)
@@ -209,7 +203,6 @@ func usernameIfAuthenticated(req *http.Request) string {
 		if valid {
 			return t.Username
 		}
-		ncookies += 1
 	}
 	if ncookies == 0 {
 		debugf("no cookies")
@@ -390,7 +383,7 @@ func main() {
 	}
 
 	// Load HTML
-	loginHtml, err = ioutil.ReadFile(path.Join(*htmlPath, "login.html"))
+	loginHtml, err = os.ReadFile(path.Join(*htmlPath, "login.html"))
 	if err != nil {
 		log.Fatal(err)
 	}

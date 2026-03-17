@@ -79,7 +79,7 @@ func Parse(b []byte) (T, error) {
 func ParseString(s string) (T, error) {
 	b, err := base64.StdEncoding.DecodeString(s)
 	if err != nil {
-		return T{}, nil
+		return T{}, err
 	}
 	return Parse(b)
 }
