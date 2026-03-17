@@ -18,5 +18,5 @@ rules:
     users:
       - alice
     action: auth
-  - url: ^https://example.com/(?P<user>)/
+  - url: ^https://example.com/(?P<user>[^/]+)/
     action: auth
