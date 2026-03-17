@@ -43,8 +43,9 @@ func (a *Allowlist) Add(ip, username string) {
 func (a *Allowlist) Check(ip string) string {
 	a.mu.RLock()
 	e, ok := a.entries[ip]
+	expired := time.Now().After(e.Expiry)
 	a.mu.RUnlock()
-	if !ok || time.Now().After(e.Expiry) {
+	if !ok || expired {
 		return ""
 	}
 	return e.Username

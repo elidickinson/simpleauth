@@ -116,11 +116,18 @@ func getPasswords(passwordPath string, usersEnv string) (map[string]string, erro
 	passwords := make(map[string]string)
 	for scanner.Scan() {
 		line := scanner.Text()
+		// Skip empty lines and comments
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
 		parts := strings.Split(line, ":")
 		if len(parts) >= 2 {
 			username := strings.ToLower(parts[0])
 			hash := parts[1]
 			passwords[username] = hash
+		} else {
+			log.Printf("Warning: invalid password file line '%s' (expected 'username:hash')", line)
 		}
 	}
 	return passwords, scanner.Err()
@@ -192,7 +199,11 @@ func usernameIfAuthenticated(req *http.Request) string {
 		if cookie.Name != cookieName {
 			continue
 		}
-		t, _ := token.ParseString(cookie.Value)
+		t, err := token.ParseString(cookie.Value)
+		if err != nil {
+			debugf("cookie %d parse error: %v", i, err)
+			continue
+		}
 		valid := t.Valid(secret)
 		debugf("cookie %d valid:%v username:%v", i, valid, t.Username)
 		if valid {

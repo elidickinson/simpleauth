@@ -42,6 +42,10 @@ func (t T) String() string {
 
 // Valid returns true iff the token is valid for the given secret and current time
 func (t T) Valid(secret []byte) bool {
+	// Check Mac first to avoid nil pointer panic in hmac.Equal
+	if t.Mac == nil {
+		return false
+	}
 	if time.Now().After(t.Expiration) {
 		return false
 	}

@@ -2,7 +2,6 @@ package acl
 
 import (
 	"io"
-	"log"
 	"net/http"
 
 	"gopkg.in/yaml.v3"
@@ -37,7 +36,6 @@ func (acl *ACL) CompileURLs() error {
 
 func (acl *ACL) Match(req *http.Request) Action {
 	for _, rule := range acl.Rules {
-		log.Println(rule)
 		if rule.Match(req) {
 			return rule.Action
 		}

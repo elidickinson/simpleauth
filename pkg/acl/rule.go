@@ -28,8 +28,10 @@ func (r *Rule) CompileURL() error {
 // Match returns true if req is matched by the rule
 func (r *Rule) Match(req *http.Request) bool {
 	if r.urlRegexp == nil {
-		// Womp womp. Things will be slow, because the compiled regex won't get cached.
-		r.CompileURL()
+		if err := r.CompileURL(); err != nil {
+			// Invalid regex - rule can never match
+			return false
+		}
 	}
 	requestUser := req.URL.User.Username()
 	anonURL := url.URL(*req.URL)
