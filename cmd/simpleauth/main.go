@@ -182,6 +182,9 @@ func usernameIfAuthenticated(req *http.Request) string {
 		if valid {
 			return authUsername
 		}
+		// Explicit credentials were provided but failed — don't fall through
+		// to weaker auth methods (cookie, IP allowlist)
+		return ""
 	}
 
 	ncookies := 0
@@ -307,18 +310,17 @@ func healthHandler(w http.ResponseWriter, req *http.Request) {
 		status["allowlisted_ips"] = ipAllowlist.Len()
 	}
 
-	// If no users configured, mark as unhealthy
+	var errors []string
 	if len(cryptedPasswords) == 0 {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		status["status"] = "unhealthy"
-		status["error"] = "no users configured"
+		errors = append(errors, "no users configured")
 	}
-
-	// If secret not configured, mark as unhealthy
 	if len(secret) < 64 {
+		errors = append(errors, "secret not properly configured")
+	}
+	if len(errors) > 0 {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		status["status"] = "unhealthy"
-		status["error"] = "secret not properly configured"
+		status["errors"] = errors
 	}
 
 	json.NewEncoder(w).Encode(status)
@@ -408,6 +410,9 @@ func main() {
 		ipTTL, err := time.ParseDuration(ipTTLStr)
 		if err != nil {
 			log.Fatalf("Invalid SIMPLEAUTH_IP_TTL: %v", err)
+		}
+		if ipTTL <= 0 {
+			log.Fatalf("SIMPLEAUTH_IP_TTL must be positive (got %s)", ipTTL)
 		}
 
 		ipAllowlistUsers = make(map[string]bool)

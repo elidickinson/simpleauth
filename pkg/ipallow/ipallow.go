@@ -13,10 +13,11 @@ type entry struct {
 // Allowlist maintains an in-memory set of IP addresses that are
 // pre-authenticated, each with a TTL. Thread-safe.
 type Allowlist struct {
-	mu      sync.RWMutex
-	entries map[string]entry
-	ttl     time.Duration
-	stop    chan struct{}
+	mu       sync.RWMutex
+	entries  map[string]entry
+	ttl      time.Duration
+	stop     chan struct{}
+	stopOnce sync.Once
 }
 
 // New creates an Allowlist with the given TTL and starts a background
@@ -57,9 +58,9 @@ func (a *Allowlist) Len() int {
 	return n
 }
 
-// Stop terminates the background cleanup goroutine.
+// Stop terminates the background cleanup goroutine. Safe to call multiple times.
 func (a *Allowlist) Stop() {
-	close(a.stop)
+	a.stopOnce.Do(func() { close(a.stop) })
 }
 
 func (a *Allowlist) cleanup() {
