@@ -1,0 +1,267 @@
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"git.woozle.org/neale/simpleauth/pkg/ipallow"
+	"git.woozle.org/neale/simpleauth/pkg/token"
+	"github.com/GehirnInc/crypt"
+	_ "github.com/GehirnInc/crypt/sha256_crypt"
+)
+
+// testSecret is a 64-byte secret for testing.
+var testSecret = []byte("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+
+// setupGlobals initializes the package-level globals for testing.
+// Returns a cleanup function that restores the previous state.
+func setupGlobals(t *testing.T) func() {
+	t.Helper()
+
+	// Save previous state
+	prevSecret := secret
+	prevCookieName := cookieName
+	prevLifespan := lifespan
+	prevPasswords := cryptedPasswords
+	prevLoginHtml := loginHtml
+	prevVerbose := verbose
+	prevIPAllowlist := ipAllowlist
+	prevIPAllowlistUsers := ipAllowlistUsers
+
+	// Generate a password hash for "testuser" / "testpass"
+	c := crypt.SHA256.New()
+	hash, err := c.Generate([]byte("testpass"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	secret = testSecret
+	cookieName = DefaultCookieName
+	lifespan = 24 * time.Hour
+	cryptedPasswords = map[string]string{"testuser": hash}
+	loginHtml = []byte("<html>login</html>")
+	verbose = false
+	ipAllowlist = nil
+	ipAllowlistUsers = nil
+
+	return func() {
+		secret = prevSecret
+		cookieName = prevCookieName
+		lifespan = prevLifespan
+		cryptedPasswords = prevPasswords
+		loginHtml = prevLoginHtml
+		verbose = prevVerbose
+		ipAllowlist = prevIPAllowlist
+		ipAllowlistUsers = prevIPAllowlistUsers
+	}
+}
+
+// TestClientIP tests IP extraction from request headers and RemoteAddr.
+func TestClientIP(t *testing.T) {
+	tests := []struct {
+		name       string
+		xRealIP    string
+		remoteAddr string
+		want       string
+	}{
+		{"X-Real-IP takes priority", "10.0.0.1", "192.168.1.1:12345", "10.0.0.1"},
+		{"falls back to RemoteAddr host", "", "192.168.1.1:12345", "192.168.1.1"},
+		{"IPv6 RemoteAddr", "", "[::1]:12345", "::1"},
+		{"no port in RemoteAddr", "", "192.168.1.1", "192.168.1.1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "/", nil)
+			req.RemoteAddr = tc.remoteAddr
+			if tc.xRealIP != "" {
+				req.Header.Set("X-Real-IP", tc.xRealIP)
+			}
+			if got := clientIP(req); got != tc.want {
+				t.Errorf("clientIP() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestLoginReturns418WithCookie tests the forward-auth login contract:
+// successful Basic Auth + X-Simpleauth-Login → 418 + Set-Cookie.
+func TestLoginReturns418WithCookie(t *testing.T) {
+	cleanup := setupGlobals(t)
+	defer cleanup()
+
+	req := httptest.NewRequest("GET", "/", nil)
+	req.SetBasicAuth("testuser", "testpass")
+	req.Header.Set("X-Simpleauth-Login", "true")
+	w := httptest.NewRecorder()
+
+	rootHandler(w, req)
+
+	if w.Code != http.StatusTeapot {
+		t.Errorf("status = %d, want %d (418 Teapot)", w.Code, http.StatusTeapot)
+	}
+	setCookie := w.Header().Get("Set-Cookie")
+	if setCookie == "" {
+		t.Fatal("no Set-Cookie header")
+	}
+	if !strings.Contains(setCookie, cookieName+"=") {
+		t.Errorf("Set-Cookie missing cookie name %q: %s", cookieName, setCookie)
+	}
+}
+
+// TestAuthenticatedRequestReturns200 tests the forward-auth pass-through:
+// valid cookie without X-Simpleauth-Login → 200.
+func TestAuthenticatedRequestReturns200(t *testing.T) {
+	cleanup := setupGlobals(t)
+	defer cleanup()
+
+	tok := token.New(secret, "testuser", time.Now().Add(1*time.Hour))
+	req := httptest.NewRequest("GET", "/", nil)
+	req.AddCookie(&http.Cookie{Name: cookieName, Value: tok.String()})
+	w := httptest.NewRecorder()
+
+	rootHandler(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200", w.Code)
+	}
+	if got := w.Header().Get("X-Simpleauth-Username"); got != "testuser" {
+		t.Errorf("X-Simpleauth-Username = %q, want %q", got, "testuser")
+	}
+}
+
+// TestUnauthenticatedRequestReturns401 tests that requests with no credentials
+// get 401.
+func TestUnauthenticatedRequestReturns401(t *testing.T) {
+	cleanup := setupGlobals(t)
+	defer cleanup()
+
+	req := httptest.NewRequest("GET", "/", nil)
+	w := httptest.NewRecorder()
+
+	rootHandler(w, req)
+
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401", w.Code)
+	}
+}
+
+// TestBadBasicAuthBlocksFallthrough is a regression test for the security fix:
+// bad Basic Auth credentials from an allowlisted IP must return 401,
+// not fall through to IP allowlist auth.
+func TestBadBasicAuthBlocksFallthrough(t *testing.T) {
+	cleanup := setupGlobals(t)
+	defer cleanup()
+
+	// Enable IP allowlist and pre-add the client IP
+	ipAllowlist = ipallow.New(1 * time.Hour)
+	defer ipAllowlist.Stop()
+	ipAllowlistUsers = map[string]bool{"testuser": true}
+	ipAllowlist.Add("192.168.1.100", "testuser")
+
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "192.168.1.100:12345"
+	req.SetBasicAuth("testuser", "wrongpassword")
+	w := httptest.NewRecorder()
+
+	rootHandler(w, req)
+
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401 — bad Basic Auth must not fall through to IP allowlist", w.Code)
+	}
+}
+
+// TestIPAllowlistRoundTrip tests the full IP allowlist flow:
+// 1. Login as an allowlist user → IP gets stored
+// 2. Subsequent request from same IP with no credentials → 200
+func TestIPAllowlistRoundTrip(t *testing.T) {
+	cleanup := setupGlobals(t)
+	defer cleanup()
+
+	ipAllowlist = ipallow.New(1 * time.Hour)
+	defer ipAllowlist.Stop()
+	ipAllowlistUsers = map[string]bool{"testuser": true}
+
+	// Step 1: Login
+	loginReq := httptest.NewRequest("GET", "/", nil)
+	loginReq.RemoteAddr = "10.0.0.42:9999"
+	loginReq.SetBasicAuth("testuser", "testpass")
+	loginReq.Header.Set("X-Simpleauth-Login", "true")
+	loginW := httptest.NewRecorder()
+
+	rootHandler(loginW, loginReq)
+
+	if loginW.Code != http.StatusTeapot {
+		t.Fatalf("login status = %d, want 418", loginW.Code)
+	}
+
+	// Verify IP was stored
+	if ipAllowlist.Len() != 1 {
+		t.Fatalf("allowlist len = %d, want 1", ipAllowlist.Len())
+	}
+
+	// Step 2: Request from same IP, no credentials
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "10.0.0.42:9999"
+	w := httptest.NewRecorder()
+
+	rootHandler(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200 — allowlisted IP should pass", w.Code)
+	}
+	if got := w.Header().Get("X-Simpleauth-Username"); got != "testuser" {
+		t.Errorf("X-Simpleauth-Username = %q, want %q", got, "testuser")
+	}
+}
+
+// TestIPAllowlistNotTriggeredForRegularUser verifies that logging in as a
+// non-allowlist user does NOT add the IP to the allowlist.
+func TestIPAllowlistNotTriggeredForRegularUser(t *testing.T) {
+	cleanup := setupGlobals(t)
+	defer cleanup()
+
+	// Add a second user that is NOT in the allowlist users set
+	c := crypt.SHA256.New()
+	hash, _ := c.Generate([]byte("otherpass"), nil)
+	cryptedPasswords["otheruser"] = hash
+
+	ipAllowlist = ipallow.New(1 * time.Hour)
+	defer ipAllowlist.Stop()
+	ipAllowlistUsers = map[string]bool{"testuser": true}
+
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "10.0.0.99:9999"
+	req.SetBasicAuth("otheruser", "otherpass")
+	req.Header.Set("X-Simpleauth-Login", "true")
+	w := httptest.NewRecorder()
+
+	rootHandler(w, req)
+
+	if w.Code != http.StatusTeapot {
+		t.Fatalf("login status = %d, want 418", w.Code)
+	}
+	if ipAllowlist.Len() != 0 {
+		t.Errorf("allowlist len = %d, want 0 — regular user should not trigger allowlisting", ipAllowlist.Len())
+	}
+}
+
+// TestIPAllowlistDisabled verifies that when ipAllowlist is nil,
+// requests from any IP without credentials get 401.
+func TestIPAllowlistDisabled(t *testing.T) {
+	cleanup := setupGlobals(t)
+	defer cleanup()
+
+	// ipAllowlist is nil by default from setupGlobals
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "10.0.0.1:9999"
+	w := httptest.NewRecorder()
+
+	rootHandler(w, req)
+
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401", w.Code)
+	}
+}
