@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -240,6 +241,86 @@ func TestIPAllowlistNotTriggeredForRegularUser(t *testing.T) {
 	}
 	if ipAllowlist.Len() != 0 {
 		t.Errorf("allowlist len = %d, want 0 — regular user should not trigger allowlisting", ipAllowlist.Len())
+	}
+}
+
+// TestExpiredCookieReturns401 verifies that a validly-signed but expired
+// token cookie is rejected.
+func TestExpiredCookieReturns401(t *testing.T) {
+	cleanup := setupGlobals(t)
+	defer cleanup()
+
+	tok := token.New(secret, "testuser", time.Now().Add(-1*time.Hour))
+	req := httptest.NewRequest("GET", "/", nil)
+	req.AddCookie(&http.Cookie{Name: cookieName, Value: tok.String()})
+	w := httptest.NewRecorder()
+
+	rootHandler(w, req)
+
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401 — expired cookie must not authenticate", w.Code)
+	}
+}
+
+// TestLoginCookieRoundTrip verifies the full login→cookie→auth cycle:
+// the Set-Cookie from a login response is accepted on a subsequent request.
+func TestLoginCookieRoundTrip(t *testing.T) {
+	cleanup := setupGlobals(t)
+	defer cleanup()
+
+	// Step 1: Login to get a cookie
+	loginReq := httptest.NewRequest("GET", "/", nil)
+	loginReq.SetBasicAuth("testuser", "testpass")
+	loginReq.Header.Set("X-Simpleauth-Login", "true")
+	loginW := httptest.NewRecorder()
+
+	rootHandler(loginW, loginReq)
+
+	if loginW.Code != http.StatusTeapot {
+		t.Fatalf("login status = %d, want 418", loginW.Code)
+	}
+
+	// Extract the cookie value from Set-Cookie header
+	setCookie := loginW.Header().Get("Set-Cookie")
+	// Parse just the value: "__Http-simpleauth-token=VALUE; Path=/; ..."
+	val := strings.TrimPrefix(setCookie, cookieName+"=")
+	val = val[:strings.Index(val, ";")]
+
+	// Step 2: Use that cookie (no Basic Auth)
+	req := httptest.NewRequest("GET", "/", nil)
+	req.AddCookie(&http.Cookie{Name: cookieName, Value: val})
+	w := httptest.NewRecorder()
+
+	rootHandler(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200 — login cookie should authenticate", w.Code)
+	}
+	if got := w.Header().Get("X-Simpleauth-Username"); got != "testuser" {
+		t.Errorf("X-Simpleauth-Username = %q, want %q", got, "testuser")
+	}
+}
+
+// TestHealthHandler verifies the health endpoint returns valid JSON
+// with expected status based on config.
+func TestHealthHandler(t *testing.T) {
+	cleanup := setupGlobals(t)
+	defer cleanup()
+
+	req := httptest.NewRequest("GET", "/health", nil)
+	w := httptest.NewRecorder()
+
+	healthHandler(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200", w.Code)
+	}
+	var body map[string]interface{}
+	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if body["status"] != "healthy" {
+		t.Errorf("status = %q, want %q", body["status"], "healthy")
 	}
 }
 
