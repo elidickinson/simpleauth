@@ -120,8 +120,8 @@ func getPasswords(passwordPath string, usersEnv string) (map[string]string, erro
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		parts := strings.Split(line, ":")
-		if len(parts) >= 2 {
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) == 2 {
 			username := strings.ToLower(parts[0])
 			hash := parts[1]
 			passwords[username] = hash
@@ -144,6 +144,9 @@ func debugf(fmt string, v ...any) {
 	}
 }
 
+// clientIP extracts the client IP from the request.
+// X-Real-IP is trusted because this runs behind a reverse proxy (Caddy)
+// that overwrites it on every forward-auth subrequest.
 func clientIP(req *http.Request) string {
 	if ip := req.Header.Get("X-Real-IP"); ip != "" {
 		return ip
@@ -188,18 +191,18 @@ func usernameIfAuthenticated(req *http.Request) string {
 	}
 
 	ncookies := 0
-	for i, cookie := range req.Cookies() {
+	for _, cookie := range req.Cookies() {
 		if cookie.Name != cookieName {
 			continue
 		}
 		ncookies++
 		t, err := token.ParseString(cookie.Value)
 		if err != nil {
-			debugf("cookie %d parse error: %v", i, err)
+			debugf("cookie %d parse error: %v", ncookies, err)
 			continue
 		}
 		valid := t.Valid(secret)
-		debugf("cookie %d valid:%v username:%v", i, valid, t.Username)
+		debugf("cookie %d valid:%v username:%v", ncookies, valid, t.Username)
 		if valid {
 			return t.Username
 		}

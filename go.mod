@@ -2,12 +2,4 @@ module git.woozle.org/neale/simpleauth
 
 go 1.21
 
-require (
-	github.com/GehirnInc/crypt v0.0.0-20230320061759-8cc1b52080c5
-	gopkg.in/yaml.v3 v3.0.1
-)
-
-require (
-	github.com/kr/pretty v0.3.1 // indirect
-	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
-)
+require github.com/GehirnInc/crypt v0.0.0-20230320061759-8cc1b52080c5

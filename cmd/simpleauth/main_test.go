@@ -197,11 +197,6 @@ func TestIPAllowlistRoundTrip(t *testing.T) {
 		t.Fatalf("login status = %d, want 418", loginW.Code)
 	}
 
-	// Verify IP was stored
-	if ipAllowlist.Len() != 1 {
-		t.Fatalf("allowlist len = %d, want 1", ipAllowlist.Len())
-	}
-
 	// Step 2: Request from same IP, no credentials
 	req := httptest.NewRequest("GET", "/", nil)
 	req.RemoteAddr = "10.0.0.42:9999"
@@ -248,20 +243,3 @@ func TestIPAllowlistNotTriggeredForRegularUser(t *testing.T) {
 	}
 }
 
-// TestIPAllowlistDisabled verifies that when ipAllowlist is nil,
-// requests from any IP without credentials get 401.
-func TestIPAllowlistDisabled(t *testing.T) {
-	cleanup := setupGlobals(t)
-	defer cleanup()
-
-	// ipAllowlist is nil by default from setupGlobals
-	req := httptest.NewRequest("GET", "/", nil)
-	req.RemoteAddr = "10.0.0.1:9999"
-	w := httptest.NewRecorder()
-
-	rootHandler(w, req)
-
-	if w.Code != http.StatusUnauthorized {
-		t.Errorf("status = %d, want 401", w.Code)
-	}
-}

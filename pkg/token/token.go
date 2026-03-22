@@ -21,12 +21,11 @@ func (t T) computeMac(secret []byte) []byte {
 	zt.Mac = nil
 
 	mac := hmac.New(sha256.New, secret)
-	mac.Write(zt.Bytes())
+	mac.Write(zt.bytes())
 	return mac.Sum([]byte{})
 }
 
-// Bytes encodes the token
-func (t T) Bytes() []byte {
+func (t T) bytes() []byte {
 	f := new(bytes.Buffer)
 	enc := gob.NewEncoder(f)
 	if err := enc.Encode(t); err != nil {
@@ -37,12 +36,11 @@ func (t T) Bytes() []byte {
 
 // String returns the ASCII string encoding of the token
 func (t T) String() string {
-	return base64.StdEncoding.EncodeToString(t.Bytes())
+	return base64.StdEncoding.EncodeToString(t.bytes())
 }
 
 // Valid returns true iff the token is valid for the given secret and current time
 func (t T) Valid(secret []byte) bool {
-	// Check Mac first to avoid nil pointer panic in hmac.Equal
 	if t.Mac == nil {
 		return false
 	}
@@ -66,8 +64,7 @@ func New(secret []byte, username string, expiration time.Time) T {
 	return t
 }
 
-// Parse returns a new token from the given bytes
-func Parse(b []byte) (T, error) {
+func parse(b []byte) (T, error) {
 	var t T
 	f := bytes.NewReader(b)
 	dec := gob.NewDecoder(f)
@@ -81,5 +78,5 @@ func ParseString(s string) (T, error) {
 	if err != nil {
 		return T{}, err
 	}
-	return Parse(b)
+	return parse(b)
 }
