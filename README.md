@@ -48,61 +48,23 @@ Simpleauth needs two (2) files:
 * A secret key, to sign authentication tokens
 * A list of usernames and hashed passwords
 
-
-## Create secret key
-
-**Option 1: File-based (recommended for local deployments)**
-
-This will use `/dev/urandom` to generate a 64-byte secret key.
-
-```sh
-SASECRET=/run/secrets/simpleauth.key  # Set to wherever you want your secret to live
-dd if=/dev/urandom of=$SASECRET bs=1 count=64
-```
-
-**Option 2: Environment variable (ideal for container platforms like Dokploy)**
-
-Generate a base64-encoded secret:
-
-```sh
-# Generate once and copy to your platform's secret management
-openssl rand -base64 64
-```
-
-This will output a base64 string like `exampleBase64SecretHere...` that you can set as the `SIMPLEAUTH_SECRET` environment variable.
-
-
 ## Create password file
 
 **Option 1: File-based**
 
-It's just a text file with hashed passwords.
-Each line is of the format `username:password_hash`
-Use the crypt utility to generate SHA256 hashes:
-
 ```sh
-# Method 1: Using Docker
-alias sacrypt="docker run --rm --entrypoint=/crypt simpleauth"
-
-# Method 2: Build locally
-go build -o crypt ./cmd/crypt
-alias sacrypt="./crypt"
-
-# Generate password file
-SAPASSWD=/run/secrets/passwd   # Set to wherever you want your password file to live
-: > $SAPASSWD                  # Reset password file
+alias sacrypt="docker run --rm --entrypoint=/crypt simpleauth"  # or: go build -o crypt ./cmd/crypt
+SAPASSWD=/run/secrets/passwd
+: > $SAPASSWD
 sacrypt user1 password1 >> $SAPASSWD
 sacrypt user2 password2 >> $SAPASSWD
-sacrypt user3 password3 >> $SAPASSWD
 ```
 
-**Option 2: Environment variable (ideal for container platforms)**
-
-Set the `SIMPLEAUTH_USERS` environment variable with pre-generated hashes:
+**Option 2: Environment variable**
 
 ```bash
 # Generate hashes with: go run ./cmd/crypt username password
-SIMPLEAUTH_USERS='admin:$5$rounds=535000$salt$hash,user1:$5$rounds=535000$salt2$hash2'
+SIMPLEAUTH_USERS='admin:hash1,user2:hash2'
 ```
 
 **Important:** Hashes contain `$` symbols that must be escaped in shell environments. Wrap the value in single quotes to prevent variable expansion.
@@ -112,34 +74,22 @@ Note on escaping in Dokploy:
 # In Dokploy environment variables UI
 SIMPLEAUTH_USERS='eli:$5$YqH7sB4YZa7KOuG/$R8TkMFI5wi9BffSHr.8anWVCKPRkEEKM2t6k.jji/v7'
 ```
+## IP Allowlist
 
+Users in `SIMPLEAUTH_IP_ALLOWLIST_USERS` have their IP allowlisted on successful login. Requests from that IP bypass auth for `SIMPLEAUTH_IP_TTL` (default: 24h).
 
-## Start it
-
-**Option 1: Docker with files**
-
-```sh
-docker run \
-  --name=simpleauth \
-  --detach \
-  --restart=always \
-  --port 8080:8080 \
-  --volume $SASECRET:/run/secrets/simpleauth.key:ro \
-  --volume $SAPASSWD:/run/secrets/passwd:ro \
-  simpleauth
+```bash
+SIMPLEAUTH_IP_ALLOWLIST_USERS="admin,devops"
+SIMPLEAUTH_IP_TTL="24h"
 ```
 
-**Option 2: Environment variables (great for Dokploy)**
+## Run it
 
 ```sh
-docker run \
-  --name=simpleauth \
-  --detach \
-  --restart=always \
-  --port 8080:8080 \
-  -e SIMPLEAUTH_SECRET="your-base64-secret-here" \
-  -e SIMPLEAUTH_USERS="admin:password1,user2:password2" \
-  -e SIMPLEAUTH_LISTEN=":8080" \
+docker run --name=simpleauth --detach --restart=always --port 8080:8080 \
+  -e SIMPLEAUTH_SECRET="base64-secret" \
+  -e SIMPLEAUTH_USERS="admin:hash1,user2:hash2" \
+  -e SIMPLEAUTH_IP_ALLOWLIST_USERS="admin" \
   simpleauth
 ```
 
@@ -166,41 +116,19 @@ The health endpoint is available at `/health` for monitoring your deployment sta
 
 ## Environment Variables
 
-Simpleauth supports these environment variables for configuration:
-
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `SIMPLEAUTH_SECRET` | (none) | **Yes** | Base64-encoded secret key (generate with `openssl rand -base64 64`) |
-| `SIMPLEAUTH_USERS` | (none) | No | Users in format `user1:hash1,user2:hash2` (hashes must be pre-generated) |
-| `SIMPLEAUTH_LISTEN` | `:8080` | No | Bind address for incoming connections |
-| `SIMPLEAUTH_LIFESPAN` | `2400h` | No | Token validity period (e.g., `24h`, `168h`, `7d`) |
-| `SIMPLEAUTH_COOKIE_NAME` | `__Http-simpleauth-token` | No | Custom authentication cookie name |
-| `SIMPLEAUTH_PASSWORD_FILE` | `/run/secrets/passwd` | No | Path to password file (alternative to `SIMPLEAUTH_USERS`) |
-| `SIMPLEAUTH_SECRET_FILE` | `/run/secrets/simpleauth.key` | No | Path to secret file (alternative to `SIMPLEAUTH_SECRET`) |
-| `SIMPLEAUTH_HTML_PATH` | `web` | No | Path to HTML template files |
-| `SIMPLEAUTH_VERBOSE` | `false` | No | Enable verbose logging for debugging |
-| `SIMPLEAUTH_IP_ALLOWLIST_USERS` | (none) | No | Comma-separated usernames that trigger IP allowlisting on login |
-| `SIMPLEAUTH_IP_TTL` | `24h` | No | How long an IP stays allowlisted (e.g., `12h`, `24h`) |
+| `SIMPLEAUTH_SECRET` | (none) | **Yes** | Base64-encoded secret key |
+| `SIMPLEAUTH_USERS` | (none) | No | Users: `user1:hash1,user2:hash2` (use `go run ./cmd/crypt` to generate) |
+| `SIMPLEAUTH_LISTEN` | `:8080` | No | Bind address |
+| `SIMPLEAUTH_LIFESPAN` | `2400h` | No | Token validity (e.g., `24h`, `168h`) |
+| `SIMPLEAUTH_COOKIE_NAME` | `__Http-simpleauth-token` | No | Cookie name |
+| `SIMPLEAUTH_PASSWORD_FILE` | `/run/secrets/passwd` | No | Password file path |
+| `SIMPLEAUTH_SECRET_FILE` | `/run/secrets/simpleauth.key` | No | Secret file path |
+| `SIMPLEAUTH_IP_ALLOWLIST_USERS` | (none) | No | Users to allowlist by IP |
+| `SIMPLEAUTH_IP_TTL` | `24h` | No | IP allowlist duration |
 
-**Note:** You must set `SIMPLEAUTH_SECRET` and either `SIMPLEAUTH_USERS` or `SIMPLEAUTH_PASSWORD_FILE` for the application to start properly.
-
-**Password Handling:** `SIMPLEAUTH_USERS` requires pre-generated SHA256 hashes. To generate hashes, use: `go run ./cmd/crypt username password`
-
-### Command-line Flags
-
-Simpleauth also supports command-line flags as alternatives to environment variables:
-
-```bash
-simpleauth \
-  -listen :8080 \
-  -lifespan 168h \
-  -passwd /run/secrets/passwd \
-  -secret /run/secrets/simpleauth.key \
-  -html web \
-  -verbose
-```
-
-All flags have corresponding environment variables (see table above). Environment variables take precedence over flag defaults.
+Command-line flags (`-listen`, `-lifespan`, `-passwd`, `-secret`, etc.) are also supported. Environment variables take precedence.
 
 ### Security Headers
 
@@ -212,7 +140,7 @@ Simpleauth automatically adds several security headers:
 
 ## Authentication Flow
 
-Simpleauth uses clear HTTP status codes to indicate authentication state:
+Simpleauth uses HTTP status codes to indicate authentication state:
 
 | Status Code | Authentication State | What Happens |
 |-------------|----------------------|--------------|
@@ -232,7 +160,7 @@ The built-in login form automatically handles the cookie flow and provides user 
 
 Simpleauth returns HTTP 418 for successful login. The code must not be 200 OK or any 2XX status - forward auth proxies would forward the request to the destination without returning the Set-Cookie header to the browser. This would create an infinite authentication loop since the cookie is never set.
 
-HTTP 418 won't be confused with other codes while still allowing the browser to receive the Set-Cookie header.
+[HTTP 418 I'm a teapot(https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/418) is not commonly used for anything and will allow the browser to receive the Set-Cookie header.
 
 ## Make your web server use it
 
@@ -258,7 +186,7 @@ it can look at this header to determine who's logged in.
 
 **Optional: Domain-scoped cookies**
 
-If you want the authentication cookie to work across multiple subdomains
+If you want the authentication cookie to work across multiple subdomains on the same domain
 (e.g., both `app.example.com` and `api.example.com`), add the `header_up` directive:
 
 ```
@@ -297,39 +225,9 @@ private.example.com {
 
 The `header_down` directive with the regex `([^|;]?)__Http-simpleauth-token=[^;]*(;|$)` removes the simpleauth authentication cookie from requests sent to your backend, preventing unnecessary cookie data from reaching your application.
 
-### Traefik
-
-I need someone to send me equivalent
-traefik
-configuration,
-to include here.
-
-
-### nginx
-
-I need someone to send me equivalent
-nginx
-configuration,
-to include here.
-
-
-# Why not some other thing?
-
-The main reason is that I couldn't get the freedesktop.org
-WebDAV client code to work with anything else I found.
-
-* Authelia - I like it, but I couldn't get WebDAV to work. Also, it used 4.8GB of RAM and wanted a Redis server.
-* Authentik - Didn't try it, looked too complicated.
-* Keycloak - Didn't try it, looked way too complicated.
-
-
-# Todo
-
-* [ ] Performance testing: somehow this takes more CPU than caddy?
-
 # Project Home
 
 The canonical home for this project is
 https://git.woozle.org/neale/simpleauth
 
-**Note:** This is a fork with enhanced features. Use your own Docker registry/organization for deployment.
+**Note:** This is a fork with enhanced features
