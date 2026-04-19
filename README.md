@@ -98,7 +98,7 @@ ttl = "24h"
 | Config Path | Default | Description |
 |-------------|---------|-------------|
 | `server.listen` | `:8080` | Bind address |
-| `server.lifespan` | `2400h` | Cookie validity (e.g. `24h`, `7d`) |
+| `server.lifespan` | `2400h` | Cookie validity (e.g. `24h`, `168h`/`7d`, `720h`/`30d`) |
 | `server.cookie_name` | `__Http-simpleauth-token` | Cookie name |
 | `server.html_path` | `web` | Directory containing `login.html` |
 | `server.verbose` | `false` | Enable debug logging |
@@ -107,7 +107,12 @@ ttl = "24h"
 
 ```sh
 # Generate a secret (keep it safe!)
-openssl rand -base64 64 > simpleauth.key
+# For file-based secret (security.secret_file): raw 64 bytes
+openssl rand 64 > simpleauth.key
+
+# For env-based secret (security.secret_env): base64-encoded
+openssl rand -base64 64  # copy this output to SIMPLEAUTH_SECRET env var
+
 go run ./cmd/crypt admin yourpassword > passwd
 
 # Run with file-based config (simplest for Docker Compose)
@@ -119,7 +124,7 @@ docker run -d \
   simpleauth
 ```
 
-Or use environment variables for the secret only (12-factor secret management):
+Or use an environment variable for the secret only (12-factor secret management):
 
 ```toml
 # config.toml

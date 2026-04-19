@@ -357,7 +357,12 @@ func rootHandler(w http.ResponseWriter, req *http.Request) {
 			cookieValue := fmt.Sprintf("%s=%s; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=%d",
 				cookieName, t.String(), int(lifespan.Seconds()))
 			if domain := req.Header.Get("X-Simpleauth-Domain"); domain != "" {
-				cookieValue += fmt.Sprintf("; Domain=%s", domain)
+				// Sanitize: reject domains containing semicolons or control chars
+				if strings.ContainsAny(domain, ";\r\n\t ") {
+					log.Printf("warning: invalid X-Simpleauth-Domain %q (contains illegal characters), ignoring", domain)
+				} else {
+					cookieValue += fmt.Sprintf("; Domain=%s", domain)
+				}
 			}
 			w.Header().Set("Set-Cookie", cookieValue)
 			if ipAllowlist != nil && ipAllowlistUsers[username] {
@@ -367,7 +372,10 @@ func rootHandler(w http.ResponseWriter, req *http.Request) {
 			}
 		} else {
 			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
-			http.Error(w, "Success", http.StatusOK)
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("X-Robots-Tag", "noindex")
+			w.WriteHeader(http.StatusOK)
 			return
 		}
 	}
@@ -396,12 +404,17 @@ func rootHandler(w http.ResponseWriter, req *http.Request) {
 
 func healthHandler(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodGet {
+		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Robots-Tag", "noindex")
 	status := map[string]interface{}{
 		"status":     "healthy",
 		"users":      len(cryptedPasswords),

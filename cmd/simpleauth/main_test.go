@@ -376,6 +376,15 @@ func TestValidate(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "both secret_file and secret_env unset",
+			cfg: Config{
+				Server:   ServerConfig{Lifespan: "1h"},
+				Users:    UsersConfig{File: "/etc/passwd"},
+				Security: SecurityConfig{},
+			},
+			wantErr: true,
+		},
+		{
 			name: "invalid lifespan",
 			cfg: Config{
 				Server:   ServerConfig{Lifespan: "bad"},
