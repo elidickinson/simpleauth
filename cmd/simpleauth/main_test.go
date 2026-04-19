@@ -442,9 +442,6 @@ func TestValidate(t *testing.T) {
 			if tt.cfg.Security.SecretEnv == "MISSING_ENV" {
 				t.Setenv("MISSING_ENV", "")
 			}
-			if tt.cfg.Security.SecretFile == "" && tt.cfg.Security.SecretEnv == "" {
-				t.Setenv("SIMPLEAUTH_SECRET", "")
-			}
 			err := tt.cfg.Validate()
 			if tt.wantErr {
 				if err == nil {

@@ -234,7 +234,7 @@ func loadPasswordsFromFile(path string) (map[string]string, error) {
 		}
 		parts := strings.SplitN(line, ":", 2)
 		if len(parts) != 2 {
-			return nil, fmt.Errorf("invalid line %d in passwd file %q", lineNum, line)
+			return nil, fmt.Errorf("invalid line %d in passwd file: missing ':' separator", lineNum)
 		}
 		username := strings.ToLower(strings.TrimSpace(parts[0]))
 		hash := strings.TrimSpace(parts[1])
@@ -261,9 +261,9 @@ var cryptedPasswords map[string]string
 var loginHtml []byte
 var verbose bool
 
-func debugf(fmt string, v ...any) {
+func debugf(format string, v ...any) {
 	if verbose {
-		log.Printf(fmt, v...)
+		log.Printf(format, v...)
 	}
 }
 

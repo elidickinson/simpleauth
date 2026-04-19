@@ -15,7 +15,8 @@ hash = "$5$rounds=535000$YqH7sB4YZa7KOuG/$R8TkMFI5wi9BffSHr.8anWVCKPRkEEKM2t6k.j
 
 [[users.inline]]
 name = "dev"
-hash = "$5$rounds=535000$abc123...$..."
+# hash = "<run: go run ./cmd/crypt dev PASSWORD>"
+# Uncomment and replace with actual hash
 
 [ip_allowlist]
 # users = ["admin"]

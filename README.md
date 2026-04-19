@@ -154,7 +154,7 @@ docker run -d \
 
 # Health Endpoint
 
-`GET /health` returns JSON:
+`GET /health` returns JSON (unauthenticated):
 
 ```json
 {
@@ -165,6 +165,8 @@ docker run -d \
   "allowlisted_ips": 0
 }
 ```
+
+The `users` count reveals how many accounts are configured. If this is sensitive, firewall the endpoint or place it behind internal network only.
 
 # Caddy Integration
 
@@ -187,6 +189,8 @@ forward_auth localhost:8080 {
   header_up X-Simpleauth-Domain example.com
 }
 ```
+
+**Note:** `X-Simpleauth-Domain` is trusted from your reverse proxy only. Ensure your proxy strips this header from inbound client requests to prevent spoofing.
 
 Filter cookie from backend requests:
 

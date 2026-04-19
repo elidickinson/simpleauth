@@ -9,8 +9,8 @@ Deploy Simpleauth on Dokploy using a TOML configuration file — no shell escapi
 Generate secrets and create config:
 
 ```bash
-# Generate a random 64-byte secret
-openssl rand -base64 64 > simpleauth.key
+# Generate a random 64-byte secret (raw bytes for secret_file)
+openssl rand 64 > simpleauth.key
 
 # Create a user
 go run ./cmd/crypt admin yourpassword > passwd
