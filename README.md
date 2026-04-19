@@ -144,6 +144,8 @@ docker run -d \
   simpleauth
 ```
 
+**Migrating from environment variables?** Use `./scripts/migrate-env-to-config.sh` to generate a `config.toml` from your existing `SIMPLEAUTH_*` env vars (see [Dokploy Deployment](#dokploy-deployment) for a complete walkthrough).
+
 # Dokploy Deployment
 
 1. Create your config.toml (see example)
