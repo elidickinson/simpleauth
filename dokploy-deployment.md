@@ -2,6 +2,27 @@
 
 Deploy Simpleauth on Dokploy using a TOML configuration file — no shell escaping, clear structure.
 
+## Migrating from Environment Variables
+
+If you're upgrading from an older deployment that used `SIMPLEAUTH_*` environment variables, use the migration script to generate a `config.toml`:
+
+```bash
+# Clone the repo and run the migration script with your existing env
+cd simpleauth
+./scripts/migrate-env-to-config.sh > config.toml
+```
+
+The script reads all `SIMPLEAUTH_*` variables from your environment and produces a complete `config.toml`. It validates:
+
+- Exactly one secret source (`SIMPLEAUTH_SECRET` or `SIMPLEAUTH_SECRET_FILE`)
+- At least one users source (`SIMPLEAUTH_USERS` or `SIMPLEAUTH_PASSWORD_FILE`)
+- Proper `user:hash` format for inline users
+- Values safe for TOML (no single quotes)
+
+**Note:** The script emits `secret_env = "SIMPLEAUTH_SECRET"` when `SIMPLEAUTH_SECRET` is set, meaning your secret stays in Dokploy's environment — no need to move it to a file.
+
+Review the generated `config.toml`, then proceed with the Dokploy file upload steps below.
+
 ## Quick Start
 
 ### 1. Prepare Configuration Files Locally
@@ -15,7 +36,7 @@ openssl rand 64 > simpleauth.key
 # Create a user
 go run ./cmd/crypt admin yourpassword > passwd
 
-# Create config.toml (see example below)
+# Option A: Start from scratch
 cat > config.toml <<'EOF'
 [server]
 listen = ":8080"
@@ -31,6 +52,9 @@ file = "/run/secrets/passwd"
 # users = ["admin"]   # optional: uncomment to enable IP allowlisting
 # ttl = "24h"
 EOF
+
+# Option B: Migrate from existing env vars
+./scripts/migrate-env-to-config.sh > config.toml
 ```
 
 ### 2. Create New Application in Dokploy
