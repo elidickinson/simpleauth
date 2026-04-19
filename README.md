@@ -49,7 +49,8 @@ secret_file = "/run/secrets/simpleauth.key"
 file = "/run/secrets/passwd"
 
 [ip_allowlist]
-enabled = false
+# users = ["admin"]   # uncomment to enable IP allowlisting
+# ttl = "24h"
 ```
 
 ## Secrets
@@ -88,7 +89,6 @@ If enabled, successful logins from users in `ip_allowlist.users` cause their IP 
 
 ```toml
 [ip_allowlist]
-enabled = true
 users = ["admin", "ops"]
 ttl = "24h"
 ```
@@ -211,3 +211,7 @@ We use 418 (I'm a teapot) on login success so the Set-Cookie header reaches the 
 # Project Home
 
 https://git.woozle.org/neale/simpleauth
+
+# Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for version history and migration notes.

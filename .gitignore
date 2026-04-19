@@ -1,3 +1,10 @@
 /simpleauth
 /crypt
 .claude/
+
+# Local config and secrets (user-created)
+config.toml
+simpleauth.key
+passwd
+.env
+

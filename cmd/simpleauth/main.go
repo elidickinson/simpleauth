@@ -40,7 +40,7 @@ type Config struct {
 type ServerConfig struct {
 	Listen     string        `toml:"listen"`
 	Lifespan   string        `toml:"lifespan"`
-	lifespan   time.Duration // parsed in Validate
+	lifespan   time.Duration // parsed in Validate; valid after Validate()
 	CookieName string        `toml:"cookie_name"`
 	HTMLPath   string        `toml:"html_path"`
 	Verbose    bool          `toml:"verbose"`
@@ -60,7 +60,7 @@ type UserEntry struct {
 type IPAllowConfig struct {
 	Users []string      `toml:"users"`
 	TTL   string        `toml:"ttl"`
-	ttl   time.Duration // parsed in Validate
+	ttl   time.Duration // parsed in Validate; valid after Validate()
 }
 
 type SecurityConfig struct {

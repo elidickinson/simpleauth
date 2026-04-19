@@ -12,6 +12,21 @@
 
 ### Migration
 
+| Old env var | New config path |
+|-------------|-----------------|
+| `SIMPLEAUTH_LISTEN` | `server.listen` |
+| `SIMPLEAUTH_LIFESPAN` | `server.lifespan` |
+| `SIMPLEAUTH_COOKIE_NAME` | `server.cookie_name` |
+| `SIMPLEAUTH_HTML_PATH` | `server.html_path` |
+| `SIMPLEAUTH_VERBOSE` | `server.verbose` |
+| `SIMPLEAUTH_SECRET` | `security.secret_env` (value is the env var name) |
+| `SIMPLEAUTH_SECRET_FILE` | `security.secret_file` |
+| `SIMPLEAUTH_USERS` | `users.inline` (or `users.file`) |
+| `SIMPLEAUTH_PASSWORD_FILE` | `users.file` |
+| `SIMPLEAUTH_IP_ALLOWLIST_USERS` | `ip_allowlist.users` |
+| `SIMPLEAUTH_IP_TTL` | `ip_allowlist.ttl` |
+
+Steps:
 1. Create a `config.toml` (see `config.example.toml`).
 2. Move user definitions to either `users.file` (htpasswd format) or `users.inline`.
 3. Move server settings to `server.*`.
