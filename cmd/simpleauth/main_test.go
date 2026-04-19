@@ -324,3 +324,164 @@ func TestHealthHandler(t *testing.T) {
 	}
 }
 
+// TestValidate covers Config.Validate error cases.
+func TestValidate(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfg     Config
+		wantErr bool
+	}{
+		{
+			name: "valid file-based config",
+			cfg: Config{
+				Server: ServerConfig{Listen: ":8080", Lifespan: "1h", CookieName: "test", HTMLPath: "web", Verbose: false},
+				Users:  UsersConfig{File: "/etc/passwd"},
+				Security: SecurityConfig{SecretFile: "/etc/key"},
+			},
+			wantErr: false,
+		},
+		{
+			name: "valid inline users",
+			cfg: Config{
+				Server: ServerConfig{Listen: ":8080", Lifespan: "1h"},
+				Users:  UsersConfig{Inline: []UserEntry{{Name: "admin", Hash: "$5$test"}}},
+				Security: SecurityConfig{SecretFile: "/etc/key"},
+			},
+			wantErr: false,
+		},
+		{
+			name: "no users source",
+			cfg: Config{
+				Server:   ServerConfig{Lifespan: "1h"},
+				Security: SecurityConfig{SecretFile: "/etc/key"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "both secret_file and secret_env set",
+			cfg: Config{
+				Server:   ServerConfig{Lifespan: "1h"},
+				Users:    UsersConfig{File: "/etc/passwd"},
+				Security: SecurityConfig{SecretFile: "/etc/key", SecretEnv: "SOME_ENV"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "secret_env set but env var empty",
+			cfg: Config{
+				Server:   ServerConfig{Lifespan: "1h"},
+				Users:    UsersConfig{File: "/etc/passwd"},
+				Security: SecurityConfig{SecretEnv: "MISSING_ENV"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid lifespan",
+			cfg: Config{
+				Server:   ServerConfig{Lifespan: "bad"},
+				Users:    UsersConfig{File: "/etc/passwd"},
+				Security: SecurityConfig{SecretFile: "/etc/key"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "negative lifespan",
+			cfg: Config{
+				Server:   ServerConfig{Lifespan: "-1h"},
+				Users:    UsersConfig{File: "/etc/passwd"},
+				Security: SecurityConfig{SecretFile: "/etc/key"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "ip_allowlist.ttl without users",
+			cfg: Config{
+				Server: ServerConfig{Lifespan: "1h"},
+				Users:  UsersConfig{File: "/etc/passwd"},
+				IPAllow: IPAllowConfig{TTL: "24h"},
+				Security: SecurityConfig{SecretFile: "/etc/key"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "ip_allowlist invalid ttl",
+			cfg: Config{
+				Server: ServerConfig{Lifespan: "1h"},
+				Users:  UsersConfig{File: "/etc/passwd"},
+				IPAllow: IPAllowConfig{Users: []string{"admin"}, TTL: "bad"},
+				Security: SecurityConfig{SecretFile: "/etc/key"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "ip_allowlist negative ttl",
+			cfg: Config{
+				Server: ServerConfig{Lifespan: "1h"},
+				Users:  UsersConfig{File: "/etc/passwd"},
+				IPAllow: IPAllowConfig{Users: []string{"admin"}, TTL: "-1h"},
+				Security: SecurityConfig{SecretFile: "/etc/key"},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.cfg.Validate()
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("Validate() = nil, want error")
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("Validate() = %v, want nil", err)
+				}
+			}
+		})
+	}
+}
+
+// TestGetPasswords_Inline exercises all inline user entry branches.
+func TestGetPasswords_Inline(t *testing.T) {
+	// Helper to avoid leaking plaintext into error messages
+	cfg := &Config{
+		Users: UsersConfig{
+			Inline: []UserEntry{
+				{Name: "admin", Hash: "$5$hash"},
+				{Name: "dev", Plain: "plainpass"},
+			},
+		},
+	}
+	passwords, err := cfg.getPasswords()
+	if err != nil {
+		t.Fatalf("getPasswords() = %v, want nil", err)
+	}
+	if len(passwords) != 2 {
+		t.Fatalf("got %d passwords, want 2", len(passwords))
+	}
+	if passwords["admin"] != "$5$hash" {
+		t.Errorf("admin hash = %q, want $5$hash", passwords["admin"])
+	}
+	// dev's plaintext should be hashed (not stored as plain)
+	if passwords["dev"] == "plainpass" {
+		t.Error("dev password stored in plaintext")
+	}
+	if passwords["dev"] == "plainpass" || passwords["dev"] == "" {
+		t.Error("dev password not hashed properly")
+	}
+
+	// Error cases: each must produce an error
+	errorCases := []UserEntry{
+		{Name: "", Hash: "x"},                 // empty name
+		{Name: "a", Hash: "h", Plain: "p"}, // both set
+		{Name: "b"},                            // neither set
+	}
+	for _, ue := range errorCases {
+		cfg := &Config{Users: UsersConfig{Inline: []UserEntry{ue}}}
+		_, err := cfg.getPasswords()
+		if err == nil {
+			t.Fatalf("getPasswords(%+v) = nil, want error", ue)
+		}
+	}
+}
+

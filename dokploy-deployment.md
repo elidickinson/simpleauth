@@ -1,155 +1,170 @@
 # Dokploy Deployment Guide
 
-This guide shows how to deploy Simpleauth on Dokploy using environment variables - the recommended and simplest approach.
+Deploy Simpleauth on Dokploy using a TOML configuration file — no shell escaping, clear structure.
 
 ## Quick Start
 
-Deploy Simpleauth on Dokploy in minutes with environment variables:
+### 1. Prepare Configuration Files Locally
 
-### 1. Create New Application
+Generate secrets and create config:
 
-In Dokploy:
+```bash
+# Generate a random 64-byte secret
+openssl rand -base64 64 > simpleauth.key
+
+# Create a user
+go run ./cmd/crypt admin yourpassword > passwd
+
+# Create config.toml (see example below)
+cat > config.toml <<'EOF'
+[server]
+listen = ":8080"
+lifespan = "168h"
+
+[security]
+secret_file = "/run/secrets/simpleauth.key"
+
+[users]
+file = "/run/secrets/passwd"
+
+[ip_allowlist]
+# users = ["admin"]   # optional: uncomment to enable IP allowlisting
+# ttl = "24h"
+EOF
+```
+
+### 2. Create New Application in Dokploy
+
 - Click "Create Application"
 - Choose "Docker Image"
 - Image: `simpleauth`
 - Tag: `latest`
 
-### 2. Configure Environment Variables
+### 3. Upload Configuration Files
 
-Add these environment variables in the Dokploy application settings:
+In Dokploy, add three **files** (not environment variables):
 
-```bash
-# Secret key (REQUIRED - generate with: openssl rand -base64 64)
-SIMPLEAUTH_SECRET=your-generated-base64-secret-here
+**File 1: `/etc/simpleauth/config.toml`**
+Paste the contents of your local `config.toml`.
 
-# Users (REQUIRED - format: user1:hash1,user2:hash2)
-# Generate hashes with: go run ./cmd/crypt username password
-# IMPORTANT: Hash contains $ symbols - see escaping notes below
-SIMPLEAUTH_USERS=admin:$5$rounds=535000$salt$hash,user:$5$rounds=535000$salt2$hash2
+**File 2: `/run/secrets/simpleauth.key`**
+Paste the contents of `simpleauth.key` (raw bytes, NOT base64).
 
-# Server (optional - defaults shown)
-SIMPLEAUTH_LISTEN=:8080
-SIMPLEAUTH_VERBOSE=true
+**File 3: `/run/secrets/passwd`**
+Paste the contents of `passwd` (htpasswd format: `admin:$5$...`).
 
-# Token lifespan (optional - e.g., 168h = 7 days)
-SIMPLEAUTH_LIFESPAN=168h
+Alternatively, use **Dokploy file secrets** to mount these files securely.
+
+### 4. Command Line Arguments
+
+In the application settings, set the command:
+
+```
+--config /etc/simpleauth/config.toml
 ```
 
-### 3. Important: Escaping Dollar Signs
-
-**CRITICAL:** SHA256 password hashes contain `$` symbols that **MUST** be escaped in Dokploy's environment variable UI.
-
-When entering `SIMPLEAUTH_USERS` in Dokploy:
-- Hashes look like: `$5$salt$hash`
-- **Wrap the entire value in single quotes** to prevent variable expansion
-- Example: `'eli:$5$YqH7sB4YZa7KOuG/$R8TkMFI5wi9BffSHr.8anWVCKPRkEEKM2t6k.jji/v7'`
-
-Without single quotes, the `$` symbols will be interpreted as variable references and your hash will be corrupted, causing authentication to fail with "invalid salt format" errors.
-
-### 4. Configure Port Mapping
+### 5. Port Mapping
 
 - Container Port: `8080`
-- Host Port: Choose your desired port (e.g., `8080`)
+- Host Port: `8080` (or your choice)
 
-### 5. Deploy and Test
+### 6. Deploy
 
-Click "Deploy" and test by visiting your deployment URL. Dokploy will automatically:
-- Pull the Docker image
-- Deploy the container with your environment variables
+Click "Deploy". That's it — no env var escaping issues.
 
-## Environment Variables Reference
+## Alternative: Environment Variable for Secret (12-factor)
 
-| Variable | Default | Required? | Description | Example |
-|----------|---------|-----------|-------------|---------|
-| `SIMPLEAUTH_SECRET` | (none) | **Yes** | Base64-encoded secret key | Generate with `openssl rand -base64 64` |
-| `SIMPLEAUTH_USERS` | (none) | No* | Users (format: user:hash,...) - hashes must be pre-generated | `admin:$5$salt$hash,user:$5$salt2$hash2` (see escaping notes) |
-| `SIMPLEAUTH_LISTEN` | `:8080` | No | Bind address | `:8080` or `0.0.0.0:8080` |
-| `SIMPLEAUTH_LIFESPAN` | `2400h` (100 days) | No | Token validity period | `24h`, `7d`, `168h` |
-| `SIMPLEAUTH_PASSWORD_FILE` | `/run/secrets/passwd` | No | Path to password file | `/etc/simpleauth/passwd` |
-| `SIMPLEAUTH_SECRET_FILE` | `/run/secrets/simpleauth.key` | No | Path to secret file | `/etc/simpleauth/key` |
-| `SIMPLEAUTH_HTML_PATH` | `web` | No | Path to HTML templates | `/var/www/html` |
-| `SIMPLEAUTH_VERBOSE` | `false` | No | Enable debug logs | `true` |
+If you prefer to keep the secret in Dokploy's environment variables UI:
 
-*Required unless `SIMPLEAUTH_PASSWORD_FILE` is provided
+**config.toml:**
+```toml
+[security]
+secret_env = "SIMPLEAUTH_SECRET"
 
-**Required Variables:** You must set `SIMPLEAUTH_SECRET` and either `SIMPLEAUTH_USERS` or `SIMPLEAUTH_PASSWORD_FILE` for the application to start.
-
-**Hash Generation:** Use the crypt tool to generate password hashes:
-```bash
-docker run --rm simpleauth:latest /crypt username password
-# Or locally: go run ./cmd/crypt username password
+[users]
+file = "/run/secrets/passwd"
 ```
 
-**Hash Format:** SHA256 password hashes look like: `$5$rounds=535000$salt$hash`
-
-**CRITICAL:** In Dokploy's environment variable UI, wrap the entire value in single quotes to prevent `$` expansion.
-
-## Domain Scoping (Multi-site Authentication)
-
-If you want the auth cookie to work across multiple subdomains:
-
-1. **In your reverse proxy (Caddy/NGINX), set a header:**
+**Dokploy environment variable:**
 ```
-# For Caddy
-header_up X-Simpleauth-Domain example.com
-
-# For NGINX  
-proxy_set_header X-Simpleauth-Domain example.com;
+SIMPLEAUTH_SECRET = <paste base64 of your 64-byte key>
 ```
 
-2. **No additional Dokploy configuration needed** - Simpleauth will read this from the upstream header automatically.
+No dollar sign escaping needed anywhere.
+
+## Configuration Reference
+
+See `config.example.toml` for all options:
+
+| Config Path | Default | Description |
+|-------------|---------|-------------|
+| `server.listen` | `:8080` | Bind address |
+| `server.lifespan` | `2400h` | Token validity (e.g. `24h`, `7d`) |
+| `server.cookie_name` | `__Http-simpleauth-token` | Cookie name |
+| `server.html_path` | `web` | Path to HTML templates |
+| `server.verbose` | `false` | Debug logging |
+| `security.secret_file` | (none) | Path to raw 64-byte secret file |
+| `security.secret_env` | (none) | Env var name containing base64 secret |
+| `users.file` | (none) | Path to htpasswd-format users file |
+| `users.inline` | (none) | Inline user definitions in TOML |
+| `ip_allowlist.users` | `[]` | Usernames to auto-allowlist by IP |
+| `ip_allowlist.ttl` | `24h` | How long IP stays allowlisted |
 
 ## Health Monitoring
 
-Simpleauth includes a built-in health check at `/health`:
+Health check at `/health`:
 
 ```bash
 curl http://your-app:8080/health
-# Response: {"status":"healthy","users":2,"secret_set":true}
+# {"status":"healthy","users":2,"secret_set":true,"uptime":"3h14m20s"}
 ```
 
-Docker health check is automatically configured (every 30s).
+Dokploy can poll this endpoint for service health.
 
 ## Production Best Practices
 
-- **Strong password hashes**: Generate with `/crypt` tool for SHA256 hashing
-- **Token lifespan**: 168h (7 days) for standard, 24h for high security, 4h for maximum
-- **Secret management**: Generate with `openssl rand -base64 64`, store in Dokploy env vars only
-- **Logging**: Set `SIMPLEAUTH_VERBOSE=true` for troubleshooting, `false` for production
+- **Secret**: generate with `openssl rand -base64 64`, store as file (mounted secret) or env var
+- **Passwords**: use `go run ./cmd/crypt` to generate SHA256 hashes; store in a file
+- **Token lifespan**: `168h` (7 days) is reasonable; shorter for high-security
+- **IP allowlist**: enable only if you have static IPs for privileged users
+- **Verbose logging**: `false` in production
 
 ## Troubleshooting
 
-### Can't Login / "invalid salt format" error
+### "Config error: unknown config keys"
 
-**Most common cause:** Dollar signs (`$`) in password hashes not escaped properly in Dokploy's environment UI.
+You have a typo in `config.toml`. The validator rejects unknown keys. Fix the key name.
 
-1. **Check dollar sign escaping**: Ensure the entire hash value is wrapped in single quotes in Dokploy's UI
-   - Wrong: `eli:$5$salt$hash` (unquoted - dollar signs get expanded)
-   - Correct: `'eli:$5$salt$hash'` (single quotes prevent expansion)
-2. Check health endpoint: `GET /health` to verify users are loaded
-3. Ensure `SIMPLEAUTH_USERS` format: `username:hash,user2:hash2` (spaces are trimmed automatically)
-4. Verify hashes were generated with `/crypt` tool
-5. Enable verbose logging (`SIMPLEAUTH_VERBOSE=true`) and check logs for specific errors
+### "Secret error: ... must be ≥64 bytes"
 
-### Secret Configuration Issues
+Your secret file or base64 value is too short. Generate a new one with `openssl rand -base64 64`.
 
-1. Ensure `SIMPLEAUTH_SECRET` environment variable is set in Dokploy
-2. Verify the secret was generated with `openssl rand -base64 64`
-3. Secret must be valid base64 string
-4. Check there are no typos in the variable name
+### "Users error: invalid line N in passwd file"
 
-### Health Check Shows "unhealthy"
+Your `passwd` file has malformed content. Each line must be `username:hash`. Use `go run ./cmd/crypt` to generate valid entries.
 
-Check the health endpoint response:
-- `{"status":"unhealthy","error":"no users configured"}` → Set `SIMPLEAUTH_USERS`
-- `{"status":"unhealthy","error":"secret not properly configured"}` → Set `SIMPLEAUTH_SECRET` correctly
+### Health check shows "unhealthy"
 
-### Common Issues
+Check `/health` response for error details:
+- `no users configured` → your `passwd` file is empty or path wrong
+- `secret not properly configured` → secret file missing or too short
 
-- **Dollar sign escaping**: Most common issue - see "Can't Login" section above
-- **Variable typos**: Ensure `SIMPLEAUTH_USERS` and `SIMPLEAUTH_SECRET` are spelled exactly
-- **Format errors**: Users format is `user:hash,user2:hash2` (spaces are trimmed automatically)
-- **Restart required**: After changing environment variables, restart the application
-- **Hash corruption**: If authentication fails, check server logs for "invalid salt format" - indicates dollar signs weren't properly wrapped in single quotes
+### Container fails to start
 
-**Migration note:** Both `SIMPLEAUTH_USERS` and password files now use pre-hashed passwords. Use the same hash format for both. No conversion needed when switching between them.
+1. Verify file mounts in Dokploy: paths must match config exactly
+2. Check container logs: `docker logs <container>` or Dokploy logs tab
+3. Ensure config TOML syntax is valid (use a linter)
+
+## Domain Scoping (Multi-Subdomain Auth)
+
+To share auth cookies across `app.example.com` and `api.example.com`, configure your reverse proxy to send `X-Simpleauth-Domain`:
+
+**Caddy:**
+```caddyfile
+forward_auth localhost:8080 {
+  uri /
+  header_up X-Simpleauth-Domain example.com
+}
+```
+
+No additional Simpleauth configuration needed.

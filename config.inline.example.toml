@@ -1,0 +1,22 @@
+[server]
+listen = ":8080"
+lifespan = "168h"
+html_path = "web"
+verbose = true
+
+[security]
+secret_env = "SIMPLEAUTH_SECRET"
+
+[users]
+# Inline users (hashes generated with `go run ./cmd/crypt`)
+[[users.inline]]
+name = "admin"
+hash = "$5$rounds=535000$YqH7sB4YZa7KOuG/$R8TkMFI5wi9BffSHr.8anWVCKPRkEEKM2t6k.jji/v7"
+
+[[users.inline]]
+name = "dev"
+hash = "$5$rounds=535000$abc123...$..."
+
+[ip_allowlist]
+# users = ["admin"]
+# ttl = "24h"

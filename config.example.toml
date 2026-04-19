@@ -1,0 +1,16 @@
+[server]
+listen = ":8080"
+lifespan = "168h"
+html_path = "web"
+verbose = false
+
+[security]
+secret_file = "/run/secrets/simpleauth.key"
+
+[users]
+file = "/run/secrets/passwd"
+
+[ip_allowlist]
+# To enable IP allowlist, uncomment and list usernames:
+# users = ["admin"]
+# ttl = "24h"

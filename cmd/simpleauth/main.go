@@ -16,6 +16,7 @@ import (
 
 	"git.woozle.org/neale/simpleauth/pkg/ipallow"
 	"git.woozle.org/neale/simpleauth/pkg/token"
+	"github.com/BurntSushi/toml"
 	"github.com/GehirnInc/crypt"
 	_ "github.com/GehirnInc/crypt/sha256_crypt"
 )
@@ -25,111 +26,233 @@ const DefaultCookieName = "__Http-simpleauth-token"
 var (
 	secret           []byte
 	cookieName       string
-	ipAllowlist      *ipallow.Allowlist // nil if feature disabled
-	ipAllowlistUsers map[string]bool    // usernames that trigger IP allowlisting
+	ipAllowlist      *ipallow.Allowlist
+	ipAllowlistUsers map[string]bool
 )
 
-// getEnvWithFallback returns environment value or fallback to default
-func getEnvWithFallback(key, defaultValue string) string {
-	if value := os.Getenv(key); value != "" {
-		return value
-	}
-	return defaultValue
+type Config struct {
+	Server   ServerConfig   `toml:"server"`
+	Users    UsersConfig    `toml:"users"`
+	IPAllow  IPAllowConfig  `toml:"ip_allowlist"`
+	Security SecurityConfig `toml:"security"`
 }
 
-// getSecret loads secret from environment variable or file
-func getSecret(secretPath string) ([]byte, error) {
-	// Try environment variable first
-	if secretEnv := os.Getenv("SIMPLEAUTH_SECRET"); secretEnv != "" {
-		decodedSecret, err := base64.StdEncoding.DecodeString(secretEnv)
-		if err != nil {
-			return nil, fmt.Errorf("invalid SIMPLEAUTH_SECRET: %w", err)
-		}
-		if len(decodedSecret) < 64 {
-			return nil, fmt.Errorf("SIMPLEAUTH_SECRET must be at least 64 bytes (got %d)", len(decodedSecret))
-		}
-		return decodedSecret[:64], nil
-	}
+type ServerConfig struct {
+	Listen     string        `toml:"listen"`
+	Lifespan   string        `toml:"lifespan"`
+	lifespan   time.Duration // parsed in Validate
+	CookieName string        `toml:"cookie_name"`
+	HTMLPath   string        `toml:"html_path"`
+	Verbose    bool          `toml:"verbose"`
+}
 
-	// Try to read from file
-	if _, err := os.Stat(secretPath); err != nil {
-		return nil, fmt.Errorf("secret not configured (no SIMPLEAUTH_SECRET env var and no file at %s): %w", secretPath, err)
-	}
+type UsersConfig struct {
+	File   string      `toml:"file"`
+	Inline []UserEntry `toml:"inline,omitempty"`
+}
 
-	content, err := os.ReadFile(secretPath)
+type UserEntry struct {
+	Name  string `toml:"name"`
+	Hash  string `toml:"hash"`
+	Plain string `toml:"plain,omitempty"`
+}
+
+type IPAllowConfig struct {
+	Users []string      `toml:"users"`
+	TTL   string        `toml:"ttl"`
+	ttl   time.Duration // parsed in Validate
+}
+
+type SecurityConfig struct {
+	SecretFile string `toml:"secret_file,omitempty"`
+	SecretEnv  string `toml:"secret_env,omitempty"`
+}
+
+func loadConfig(path string) (*Config, error) {
+	if path == "" {
+		path = "/etc/simpleauth/config.toml"
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
+		return nil, fmt.Errorf("reading config file %s: %w", path, err)
+	}
+	var cfg Config
+	md, err := toml.Decode(string(data), &cfg)
+	if err != nil {
+		return nil, fmt.Errorf("parsing TOML %s: %w", path, err)
+	}
+	if undecoded := md.Undecoded(); len(undecoded) > 0 {
+		return nil, fmt.Errorf("unknown config keys: %v", undecoded)
+	}
+	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	if len(content) < 64 {
-		return nil, fmt.Errorf("secret file at %s must be at least 64 bytes (got %d)", secretPath, len(content))
-	}
-	return content[:64], nil
+	return &cfg, nil
 }
 
-// loadPasswordsFromEnv loads passwords from SIMPLEAUTH_USERS env var
-// Format: SIMPLEAUTH_USERS="user1:password1,user2:password2"
-func loadPasswordsFromEnv() (map[string]string, error) {
-	passwords := make(map[string]string)
-	users := os.Getenv("SIMPLEAUTH_USERS")
-	if users == "" {
-		return passwords, nil
+func (c *Config) Validate() error {
+	// Server defaults
+	if c.Server.Listen == "" {
+		c.Server.Listen = ":8080"
+	}
+	if c.Server.Lifespan == "" {
+		c.Server.Lifespan = "2400h"
+	}
+	var err error
+	c.Server.lifespan, err = time.ParseDuration(c.Server.Lifespan)
+	if err != nil {
+		return fmt.Errorf("invalid server.lifespan %q: %w", c.Server.Lifespan, err)
+	}
+	if c.Server.lifespan <= 0 {
+		return fmt.Errorf("server.lifespan must be positive")
+	}
+	if c.Server.CookieName == "" {
+		c.Server.CookieName = DefaultCookieName
+	}
+	if c.Server.HTMLPath == "" {
+		c.Server.HTMLPath = "web"
 	}
 
-	pairs := strings.Split(users, ",")
-	for _, pair := range pairs {
-		parts := strings.SplitN(pair, ":", 2)
-		if len(parts) != 2 {
-			log.Printf("Warning: invalid user format '%s', expected 'username:password'", pair)
-			continue
+	// Users: require at least one source
+	if c.Users.File == "" && len(c.Users.Inline) == 0 {
+		return fmt.Errorf("at least one of users.file or users.inline must be set")
+	}
+
+	// IP allowlist: enabled if users list non-empty
+	if len(c.IPAllow.Users) == 0 && c.IPAllow.TTL != "" {
+		return fmt.Errorf("ip_allowlist.ttl set but no users configured")
+	}
+	if len(c.IPAllow.Users) > 0 {
+		if c.IPAllow.TTL == "" {
+			c.IPAllow.TTL = "24h"
 		}
-		username := strings.ToLower(strings.TrimSpace(parts[0]))
-		hash := strings.TrimSpace(parts[1])
-		passwords[username] = hash
+		c.IPAllow.ttl, err = time.ParseDuration(c.IPAllow.TTL)
+		if err != nil {
+			return fmt.Errorf("invalid ip_allowlist.ttl %q: %w", c.IPAllow.TTL, err)
+		}
+		if c.IPAllow.ttl <= 0 {
+			return fmt.Errorf("ip_allowlist.ttl must be positive")
+		}
+	}
+
+	// Secret: exactly one of file or env must be set
+	hasFile := c.Security.SecretFile != ""
+	hasEnv := c.Security.SecretEnv != ""
+	if hasFile == hasEnv {
+		return fmt.Errorf("exactly one of security.secret_file or security.secret_env must be set (got file=%q env=%q)", c.Security.SecretFile, c.Security.SecretEnv)
+	}
+	if hasEnv {
+		if val := os.Getenv(c.Security.SecretEnv); val == "" {
+			return fmt.Errorf("security.secret_env %q is set but environment variable is empty or unset", c.Security.SecretEnv)
+		}
+	}
+
+	return nil
+}
+
+func (c *Config) getSecret() ([]byte, error) {
+	if c.Security.SecretEnv != "" {
+		val := os.Getenv(c.Security.SecretEnv)
+		decoded, err := base64.StdEncoding.DecodeString(val)
+		if err != nil {
+			return nil, fmt.Errorf("invalid base64 in env %s: %w", c.Security.SecretEnv, err)
+		}
+		if len(decoded) < 64 {
+			return nil, fmt.Errorf("secret from env %s must be ≥64 bytes (got %d)", c.Security.SecretEnv, len(decoded))
+		}
+		return decoded[:64], nil
+	}
+	// secret_file
+	data, err := os.ReadFile(c.Security.SecretFile)
+	if err != nil {
+		return nil, fmt.Errorf("reading secret file %s: %w", c.Security.SecretFile, err)
+	}
+	if len(data) < 64 {
+		return nil, fmt.Errorf("secret file %s must be ≥64 bytes (got %d)", c.Security.SecretFile, len(data))
+	}
+	return data[:64], nil
+}
+
+func (c *Config) getPasswords() (map[string]string, error) {
+	passwords := make(map[string]string)
+
+	// Inline users
+	for _, u := range c.Users.Inline {
+		name := strings.ToLower(strings.TrimSpace(u.Name))
+		if name == "" {
+			return nil, fmt.Errorf("inline user entry missing name")
+		}
+		switch {
+		case u.Plain != "" && u.Hash != "":
+			return nil, fmt.Errorf("inline user %s has both plain and hash set (choose one)", name)
+		case u.Plain != "":
+			hash, err := hashPassword(u.Plain)
+			if err != nil {
+				return nil, fmt.Errorf("hashing inline user %s: %w", name, err)
+			}
+			passwords[name] = hash
+		case u.Hash != "":
+			passwords[name] = u.Hash
+		default:
+			return nil, fmt.Errorf("inline user %s has neither plain nor hash set", name)
+		}
+	}
+
+	// File users (no override of inline)
+	if c.Users.File != "" {
+		fileMap, err := loadPasswordsFromFile(c.Users.File)
+		if err != nil {
+			return nil, err
+		}
+		for name, hash := range fileMap {
+			if _, exists := passwords[name]; !exists {
+				passwords[name] = hash
+			}
+		}
+	}
+
+	if len(passwords) == 0 {
+		return nil, fmt.Errorf("no users configured (users.file may be empty and users.inline missing valid entries)")
 	}
 	return passwords, nil
 }
 
-// getPasswords loads passwords from file or environment variable
-func getPasswords(passwordPath string, usersEnv string) (map[string]string, error) {
-	// If environment variable is set, use it
-	if usersEnv != "" {
-		passwords, err := loadPasswordsFromEnv()
-		if err != nil {
-			return nil, err
-		}
-		return passwords, nil
-	}
-
-	// Otherwise use password file
-	if _, err := os.Stat(passwordPath); err != nil {
-		return nil, err
-	}
-
-	f, err := os.Open(passwordPath)
+func loadPasswordsFromFile(path string) (map[string]string, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-
-	scanner := bufio.NewScanner(f)
 	passwords := make(map[string]string)
+	scanner := bufio.NewScanner(f)
+	lineNum := 0
 	for scanner.Scan() {
-		line := scanner.Text()
-		// Skip empty lines and comments
-		line = strings.TrimSpace(line)
+		lineNum++
+		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		parts := strings.SplitN(line, ":", 2)
-		if len(parts) == 2 {
-			username := strings.ToLower(parts[0])
-			hash := parts[1]
-			passwords[username] = hash
-		} else {
-			log.Printf("Warning: invalid password file line '%s' (expected 'username:hash')", line)
+		if len(parts) != 2 {
+			return nil, fmt.Errorf("invalid line %d in passwd file %q", lineNum, line)
 		}
+		username := strings.ToLower(strings.TrimSpace(parts[0]))
+		hash := strings.TrimSpace(parts[1])
+		if username == "" || hash == "" {
+			return nil, fmt.Errorf("invalid line %d in passwd file: empty username or hash", lineNum)
+		}
+		passwords[username] = hash
 	}
 	return passwords, scanner.Err()
+}
+
+func hashPassword(plain string) (string, error) {
+	c := crypt.SHA256.New()
+	hash, err := c.Generate([]byte(plain), nil)
+	if err != nil {
+		return "", err
+	}
+	return string(hash), nil
 }
 
 var startTime = time.Now()
@@ -144,9 +267,6 @@ func debugf(fmt string, v ...any) {
 	}
 }
 
-// clientIP extracts the client IP from the request.
-// X-Real-IP is trusted because this runs behind a reverse proxy (Caddy)
-// that overwrites it on every forward-auth subrequest.
 func clientIP(req *http.Request) string {
 	if ip := req.Header.Get("X-Real-IP"); ip != "" {
 		return ip
@@ -162,14 +282,14 @@ func authenticationValid(username, password string) bool {
 	c := crypt.SHA256.New()
 	if crypted, ok := cryptedPasswords[username]; ok {
 		debugf("verifying password for username:%v", username)
-		if err := c.Verify(crypted, []byte(password)); err == nil {
+		err := c.Verify(crypted, []byte(password))
+		if err == nil {
 			debugf("password verification succeeded for username:%v", username)
 			return true
-		} else {
-			debugf("password verification failed for username:%v error:%v", username, err)
-			if strings.Contains(err.Error(), "invalid salt") {
-				debugf("INVALID SALT FORMAT: This usually means dollar signs in hash were not wrapped in single quotes in the environment variable")
-			}
+		}
+		debugf("password verification failed for username:%v error:%v", username, err)
+		if strings.Contains(err.Error(), "invalid salt") {
+			debugf("INVALID SALT FORMAT: dollar signs in hash need single-quoting in shell")
 		}
 	} else {
 		debugf("no hash found for username:%v", username)
@@ -180,13 +300,11 @@ func authenticationValid(username, password string) bool {
 func usernameIfAuthenticated(req *http.Request) string {
 	if authUsername, authPassword, ok := req.BasicAuth(); ok {
 		authUsername = strings.ToLower(authUsername)
-		valid := authenticationValid(authUsername, authPassword)
-		debugf("basic auth valid:%v username:%v", valid, authUsername)
-		if valid {
+		if authenticationValid(authUsername, authPassword) {
+			debugf("basic auth succeeded username:%v", authUsername)
 			return authUsername
 		}
-		// Explicit credentials were provided but failed — don't fall through
-		// to weaker auth methods (cookie, IP allowlist)
+		debugf("basic auth failed username:%v", authUsername)
 		return ""
 	}
 
@@ -211,7 +329,6 @@ func usernameIfAuthenticated(req *http.Request) string {
 		debugf("no cookies")
 	}
 
-	// Check IP allowlist
 	if ipAllowlist != nil {
 		ip := clientIP(req)
 		if username := ipAllowlist.Check(ip); username != "" {
@@ -219,7 +336,6 @@ func usernameIfAuthenticated(req *http.Request) string {
 			return username
 		}
 	}
-
 	return ""
 }
 
@@ -237,39 +353,25 @@ func rootHandler(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("X-Simpleauth-Username", username)
 
 		if login {
-			// Send back a token as a Set-Cookie header
 			t := token.New(secret, username, time.Now().Add(lifespan))
-
-			// Build Set-Cookie header with standard attributes
 			cookieValue := fmt.Sprintf("%s=%s; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=%d",
 				cookieName, t.String(), int(lifespan.Seconds()))
-
-			// Add domain if Caddy specified one (via header_up)
 			if domain := req.Header.Get("X-Simpleauth-Domain"); domain != "" {
 				cookieValue += fmt.Sprintf("; Domain=%s", domain)
 			}
-
 			w.Header().Set("Set-Cookie", cookieValue)
-
-			// Add client IP to allowlist if this user triggers it
 			if ipAllowlist != nil && ipAllowlistUsers[username] {
 				ip := clientIP(req)
 				ipAllowlist.Add(ip, username)
 				log.Printf("ip allowlisted ip:%s username:%s", ip, username)
 			}
 		} else {
-			// This is the only time simpleauth returns 200
-			// That will cause Caddy to proceed with the original request
 			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
 			http.Error(w, "Success", http.StatusOK)
 			return
 		}
-		// Fall through to the 401 response, though,
-		// so that Caddy will send our response back to the client,
-		// which needs these headers to set the cookie and try again.
 	}
 
-	// Log authentication attempt in verbose mode
 	if verbose {
 		addr := clientIP(req)
 		forwardedFor := req.Header.Get("X-Forwarded-For")
@@ -279,44 +381,34 @@ func rootHandler(w http.ResponseWriter, req *http.Request) {
 
 	w.Header().Set("Content-Type", "text/html")
 	w.Header().Set("X-Simpleauth-Authentication", status)
-	// Prevent search engine indexing
 	w.Header().Set("X-Robots-Tag", "noindex")
-	// Prevent caching of authentication responses
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
 
-	// Return appropriate status code
 	if username != "" && login {
-		// Authentication succeeded in login mode - return 418 with Set-Cookie
 		w.WriteHeader(http.StatusTeapot)
 	} else {
-		// Authentication failed - return 401
 		w.WriteHeader(http.StatusUnauthorized)
 	}
-
 	w.Write(loginHtml)
 }
 
-// healthHandler returns health status for monitoring
 func healthHandler(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	w.Header().Set("Content-Type", "application/json")
-
-	// Check if we have users and secret configured
 	status := map[string]interface{}{
 		"status":     "healthy",
 		"users":      len(cryptedPasswords),
 		"secret_set": len(secret) >= 64,
-		"uptime":     time.Since(startTime).String(), // Actual uptime
+		"uptime":     time.Since(startTime).String(),
 	}
-
 	if ipAllowlist != nil {
 		status["allowlisted_ips"] = ipAllowlist.Len()
 	}
-
 	var errors []string
 	if len(cryptedPasswords) == 0 {
 		errors = append(errors, "no users configured")
@@ -329,118 +421,68 @@ func healthHandler(w http.ResponseWriter, req *http.Request) {
 		status["status"] = "unhealthy"
 		status["errors"] = errors
 	}
-
 	json.NewEncoder(w).Encode(status)
 }
 
 func main() {
-	// Support both flags and environment variables
-	listen := flag.String(
-		"listen",
-		getEnvWithFallback("SIMPLEAUTH_LISTEN", ":8080"),
-		"Bind address for incoming HTTP connections",
-	)
-	lifespanStr := flag.String(
-		"lifespan",
-		getEnvWithFallback("SIMPLEAUTH_LIFESPAN", "2400h"),
-		"How long an issued token is valid (e.g., 100h, 30d)",
-	)
-	passwordPath := flag.String(
-		"passwd",
-		getEnvWithFallback("SIMPLEAUTH_PASSWORD_FILE", "/run/secrets/passwd"),
-		"Path to a file containing passwords",
-	)
-	secretPath := flag.String(
-		"secret",
-		getEnvWithFallback("SIMPLEAUTH_SECRET_FILE", "/run/secrets/simpleauth.key"),
-		"Path to a file containing some sort of secret, for signing requests",
-	)
-	htmlPath := flag.String(
-		"html",
-		getEnvWithFallback("SIMPLEAUTH_HTML_PATH", "web"),
-		"Path to HTML files",
-	)
-	flag.BoolVar(
-		&verbose,
-		"verbose",
-		os.Getenv("SIMPLEAUTH_VERBOSE") == "true",
-		"Print verbose logs, for debugging",
-	)
+	configPath := flag.String("config", "/etc/simpleauth/config.toml", "Path to config.toml")
 	flag.Parse()
 
-	// Set cookie name from environment variable or use default
-	cookieName = getEnvWithFallback("SIMPLEAUTH_COOKIE_NAME", DefaultCookieName)
-
-	// Parse lifespan duration
-	var err error
-	lifespan, err = time.ParseDuration(*lifespanStr)
+	cfg, err := loadConfig(*configPath)
 	if err != nil {
-		log.Fatalf("Invalid lifespan duration: %v", err)
+		log.Fatal("Config error: ", err)
 	}
 
-	// Load passwords from file or environment
-	usersEnv := os.Getenv("SIMPLEAUTH_USERS")
-	cryptedPasswords, err = getPasswords(*passwordPath, usersEnv)
+	// Durations already parsed and validated in cfg.Validate()
+	lifespan = cfg.Server.lifespan
+	cookieName = cfg.Server.CookieName
+	verbose = cfg.Server.Verbose
+
+	secret, err = cfg.getSecret()
 	if err != nil {
-		log.Fatal(err)
+		log.Fatal("Secret error: ", err)
 	}
 
-	// Load HTML
-	loginHtml, err = os.ReadFile(path.Join(*htmlPath, "login.html"))
+	cryptedPasswords, err = cfg.getPasswords()
 	if err != nil {
-		log.Fatal(err)
+		log.Fatal("Users error: ", err)
 	}
 
-	// Load secret from environment variable or file
-	secret, err = getSecret(*secretPath)
+	loginHtml, err = os.ReadFile(path.Join(cfg.Server.HTMLPath, "login.html"))
 	if err != nil {
-		log.Fatal(err)
+		log.Fatal("HTML error: ", err)
 	}
 
-	if verbose {
-		log.Printf("Loaded %d users", len(cryptedPasswords))
-		if usersEnv != "" {
-			log.Println("Using environment variable for users")
-		} else {
-			log.Printf("Using password file: %s", *passwordPath)
-		}
-		if os.Getenv("SIMPLEAUTH_SECRET") != "" {
-			log.Println("Using SIMPLEAUTH_SECRET environment variable")
-		} else {
-			log.Printf("Using secret file: %s", *secretPath)
-		}
-	}
-
-	// IP allowlist configuration
-	if ipUsers := os.Getenv("SIMPLEAUTH_IP_ALLOWLIST_USERS"); ipUsers != "" {
-		ipTTLStr := getEnvWithFallback("SIMPLEAUTH_IP_TTL", "24h")
-		ipTTL, err := time.ParseDuration(ipTTLStr)
-		if err != nil {
-			log.Fatalf("Invalid SIMPLEAUTH_IP_TTL: %v", err)
-		}
-		if ipTTL <= 0 {
-			log.Fatalf("SIMPLEAUTH_IP_TTL must be positive (got %s)", ipTTL)
-		}
-
+	// IP allowlist: enabled if users list non-empty
+	if len(cfg.IPAllow.Users) > 0 {
+		ipTTL := cfg.IPAllow.ttl
 		ipAllowlistUsers = make(map[string]bool)
-		for _, u := range strings.Split(ipUsers, ",") {
+		for _, u := range cfg.IPAllow.Users {
 			u = strings.ToLower(strings.TrimSpace(u))
 			if u == "" {
-				continue
+				log.Fatal("ip_allowlist.users contains empty entry")
 			}
 			if _, ok := cryptedPasswords[u]; !ok {
-				log.Fatalf("SIMPLEAUTH_IP_ALLOWLIST_USERS references unknown user: %s", u)
+				log.Fatalf("ip_allowlist.users references unknown user: %s", u)
 			}
 			ipAllowlistUsers[u] = true
 		}
-
 		ipAllowlist = ipallow.New(ipTTL)
-		log.Printf("IP allowlist enabled for users: %s (TTL: %s)", ipUsers, ipTTL)
+		log.Printf("IP allowlist enabled for users: %v (TTL: %s)", cfg.IPAllow.Users, cfg.IPAllow.TTL)
+	}
+
+	sourceDesc := cfg.Users.File
+	if sourceDesc == "" && len(cfg.Users.Inline) > 0 {
+		sourceDesc = "inline users"
+	}
+	log.Printf("Loaded %d user(s) from %s", len(cryptedPasswords), sourceDesc)
+	if verbose && len(cfg.Users.Inline) > 0 {
+		log.Printf("Note: inline plaintext passwords are hashed at startup (dev only)")
 	}
 
 	http.HandleFunc("/", rootHandler)
 	http.HandleFunc("/health", healthHandler)
 
-	fmt.Println("listening on", *listen)
-	log.Fatal(http.ListenAndServe(*listen, nil))
+	fmt.Println("listening on", cfg.Server.Listen)
+	log.Fatal(http.ListenAndServe(cfg.Server.Listen, nil))
 }
