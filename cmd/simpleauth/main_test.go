@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path"
 	"strings"
 	"testing"
 	"time"
@@ -436,6 +438,13 @@ func TestValidate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			// Ensure env var conditions are correctly set for the test
+			if tt.cfg.Security.SecretEnv == "MISSING_ENV" {
+				t.Setenv("MISSING_ENV", "")
+			}
+			if tt.cfg.Security.SecretFile == "" && tt.cfg.Security.SecretEnv == "" {
+				t.Setenv("SIMPLEAUTH_SECRET", "")
+			}
 			err := tt.cfg.Validate()
 			if tt.wantErr {
 				if err == nil {
@@ -444,6 +453,11 @@ func TestValidate(t *testing.T) {
 			} else {
 				if err != nil {
 					t.Fatalf("Validate() = %v, want nil", err)
+				}
+				if tt.name == "valid file-based config" {
+					if tt.cfg.Server.Listen != ":8080" {
+						t.Errorf("server.listen default not applied: got %q", tt.cfg.Server.Listen)
+					}
 				}
 			}
 		})
@@ -473,23 +487,66 @@ func TestGetPasswords_Inline(t *testing.T) {
 	}
 	// dev's plaintext should be hashed (not stored as plain)
 	if passwords["dev"] == "plainpass" {
-		t.Error("dev password stored in plaintext")
+		t.Error("dev password stored in plaintext, not hashed")
 	}
-	if passwords["dev"] == "plainpass" || passwords["dev"] == "" {
+	if passwords["dev"] == "" {
 		t.Error("dev password not hashed properly")
 	}
 
 	// Error cases: each must produce an error
-	errorCases := []UserEntry{
-		{Name: "", Hash: "x"},              // empty name
-		{Name: "a", Hash: "h", Plain: "p"}, // both set
-		{Name: "b"},                        // neither set
+	errorCases := []struct {
+		name string
+		ue   UserEntry
+	}{
+		{"empty name", UserEntry{Name: "", Hash: "x"}},
+		{"both set", UserEntry{Name: "a", Hash: "h", Plain: "s3cr3t"}},
+		{"neither set", UserEntry{Name: "b"}},
 	}
-	for _, ue := range errorCases {
-		cfg := &Config{Users: UsersConfig{Inline: []UserEntry{ue}}}
-		_, err := cfg.getPasswords()
-		if err == nil {
-			t.Fatalf("getPasswords(%+v) = nil, want error", ue)
-		}
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{Users: UsersConfig{Inline: []UserEntry{tc.ue}}}
+			_, err := cfg.getPasswords()
+			if err == nil {
+				t.Fatalf("getPasswords(%+v) = nil, want error", tc.ue)
+			}
+			// Ensure no plaintext password appears in the error message
+			if tc.ue.Plain != "" && strings.Contains(err.Error(), tc.ue.Plain) {
+				t.Fatalf("plaintext password leaked in error for %+v: %v", tc.ue, err)
+			}
+		})
+	}
+}
+
+// TestLoadPasswordsFromFile tests the htpasswd-format file parser:
+// comments, blank lines, and username:hash splitting.
+func TestLoadPasswordsFromFile(t *testing.T) {
+	tmp := t.TempDir()
+	passwd := path.Join(tmp, "passwd")
+	content := `# Comment line
+# Another comment
+admin:$5$rounds=535000$salt$hash123
+user2:$5$rounds=535000$anothersalt$hash456
+
+user3:$5$rounds=535000$yetanother$hash789
+`
+	if err := os.WriteFile(passwd, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := loadPasswordsFromFile(passwd)
+	if err != nil {
+		t.Fatalf("loadPasswordsFromFile: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("got %d users, want 3", len(got))
+	}
+	if got["admin"] != "$5$rounds=535000$salt$hash123" {
+		t.Errorf("admin hash = %q, want $5$...hash123", got["admin"])
+	}
+	if got["user2"] != "$5$rounds=535000$anothersalt$hash456" {
+		t.Errorf("user2 hash mismatch")
+	}
+	if got["user3"] != "$5$rounds=535000$yetanother$hash789" {
+		t.Errorf("user3 hash mismatch")
 	}
 }
