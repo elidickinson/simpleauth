@@ -19,7 +19,7 @@ Issues cryptographically signed authentication tokens stored in HTTP-only cookie
 # Building the Image
 
 ```sh
-git clone https://github.com/your-username/simpleauth.git
+git clone https://git.woozle.org/neale/simpleauth.git
 cd simpleauth
 docker build -t simpleauth .
 ```
@@ -157,7 +157,7 @@ docker run -d \
   "users": 2,
   "secret_set": true,
   "uptime": "3h14m20s",
-  "allowlisted_ips": 0  // if IP allowlist enabled
+  "allowlisted_ips": 0
 }
 ```
 
@@ -187,7 +187,7 @@ Filter cookie from backend requests:
 
 ```caddyfile
 reverse_proxy backend:8080 {
-  header_down request_header Cookie ([^|;]?)__Http-simpleauth-token=[^;]*(;|$) "$1"
+  header_up request_header Cookie ([^|;]?)__Http-simpleauth-token=[^;]*(;|$) "$1"
 }
 ```
 

@@ -15,7 +15,7 @@ services:
       - "8080:8080"
     command: --config /etc/simpleauth/config.toml
     volumes:
-      - ./config.example.toml:/etc/simpleauth/config.toml:ro
+      - ./config.toml:/etc/simpleauth/config.toml:ro
       - ./simpleauth.key:/run/secrets/simpleauth.key:ro
       - ./passwd:/run/secrets/passwd:ro
     restart: unless-stopped
@@ -30,7 +30,7 @@ services:
       SIMPLEAUTH_SECRET: ${SIMPLEAUTH_SECRET}
     command: --config /etc/simpleauth/config.toml
     volumes:
-      - ./config.env-secret.example.toml:/etc/simpleauth/config.toml:ro
+      - ./config.env-secret.toml:/etc/simpleauth/config.toml:ro
       - ./passwd:/run/secrets/passwd:ro
     restart: unless-stopped
 
@@ -44,7 +44,7 @@ services:
       SIMPLEAUTH_SECRET: ${SIMPLEAUTH_SECRET}
     command: --config /etc/simpleauth/config.toml
     volumes:
-      - ./config.inline.example.toml:/etc/simpleauth/config.toml:ro
+      - ./config.inline.toml:/etc/simpleauth/config.toml:ro
     restart: unless-stopped
 
 # Note: copy config*.example.toml to config*.toml before running.

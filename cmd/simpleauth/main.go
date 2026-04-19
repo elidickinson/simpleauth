@@ -289,7 +289,7 @@ func authenticationValid(username, password string) bool {
 		}
 		debugf("password verification failed for username:%v error:%v", username, err)
 		if strings.Contains(err.Error(), "invalid salt") {
-			debugf("INVALID SALT FORMAT: dollar signs in hash need single-quoting in shell")
+			debugf("INVALID HASH FORMAT: regenerate with 'go run ./cmd/crypt'")
 		}
 	} else {
 		debugf("no hash found for username:%v", username)
@@ -400,6 +400,8 @@ func healthHandler(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	status := map[string]interface{}{
 		"status":     "healthy",
 		"users":      len(cryptedPasswords),

@@ -334,8 +334,8 @@ func TestValidate(t *testing.T) {
 		{
 			name: "valid file-based config",
 			cfg: Config{
-				Server: ServerConfig{Listen: ":8080", Lifespan: "1h", CookieName: "test", HTMLPath: "web", Verbose: false},
-				Users:  UsersConfig{File: "/etc/passwd"},
+				Server:   ServerConfig{Listen: ":8080", Lifespan: "1h", CookieName: "test", HTMLPath: "web", Verbose: false},
+				Users:    UsersConfig{File: "/etc/passwd"},
 				Security: SecurityConfig{SecretFile: "/etc/key"},
 			},
 			wantErr: false,
@@ -343,8 +343,8 @@ func TestValidate(t *testing.T) {
 		{
 			name: "valid inline users",
 			cfg: Config{
-				Server: ServerConfig{Listen: ":8080", Lifespan: "1h"},
-				Users:  UsersConfig{Inline: []UserEntry{{Name: "admin", Hash: "$5$test"}}},
+				Server:   ServerConfig{Listen: ":8080", Lifespan: "1h"},
+				Users:    UsersConfig{Inline: []UserEntry{{Name: "admin", Hash: "$5$test"}}},
 				Security: SecurityConfig{SecretFile: "/etc/key"},
 			},
 			wantErr: false,
@@ -396,9 +396,9 @@ func TestValidate(t *testing.T) {
 		{
 			name: "ip_allowlist.ttl without users",
 			cfg: Config{
-				Server: ServerConfig{Lifespan: "1h"},
-				Users:  UsersConfig{File: "/etc/passwd"},
-				IPAllow: IPAllowConfig{TTL: "24h"},
+				Server:   ServerConfig{Lifespan: "1h"},
+				Users:    UsersConfig{File: "/etc/passwd"},
+				IPAllow:  IPAllowConfig{TTL: "24h"},
 				Security: SecurityConfig{SecretFile: "/etc/key"},
 			},
 			wantErr: true,
@@ -406,9 +406,9 @@ func TestValidate(t *testing.T) {
 		{
 			name: "ip_allowlist invalid ttl",
 			cfg: Config{
-				Server: ServerConfig{Lifespan: "1h"},
-				Users:  UsersConfig{File: "/etc/passwd"},
-				IPAllow: IPAllowConfig{Users: []string{"admin"}, TTL: "bad"},
+				Server:   ServerConfig{Lifespan: "1h"},
+				Users:    UsersConfig{File: "/etc/passwd"},
+				IPAllow:  IPAllowConfig{Users: []string{"admin"}, TTL: "bad"},
 				Security: SecurityConfig{SecretFile: "/etc/key"},
 			},
 			wantErr: true,
@@ -416,9 +416,9 @@ func TestValidate(t *testing.T) {
 		{
 			name: "ip_allowlist negative ttl",
 			cfg: Config{
-				Server: ServerConfig{Lifespan: "1h"},
-				Users:  UsersConfig{File: "/etc/passwd"},
-				IPAllow: IPAllowConfig{Users: []string{"admin"}, TTL: "-1h"},
+				Server:   ServerConfig{Lifespan: "1h"},
+				Users:    UsersConfig{File: "/etc/passwd"},
+				IPAllow:  IPAllowConfig{Users: []string{"admin"}, TTL: "-1h"},
 				Security: SecurityConfig{SecretFile: "/etc/key"},
 			},
 			wantErr: true,
@@ -472,9 +472,9 @@ func TestGetPasswords_Inline(t *testing.T) {
 
 	// Error cases: each must produce an error
 	errorCases := []UserEntry{
-		{Name: "", Hash: "x"},                 // empty name
+		{Name: "", Hash: "x"},              // empty name
 		{Name: "a", Hash: "h", Plain: "p"}, // both set
-		{Name: "b"},                            // neither set
+		{Name: "b"},                        // neither set
 	}
 	for _, ue := range errorCases {
 		cfg := &Config{Users: UsersConfig{Inline: []UserEntry{ue}}}
@@ -484,4 +484,3 @@ func TestGetPasswords_Inline(t *testing.T) {
 		}
 	}
 }
-
