@@ -41,6 +41,8 @@ cat > config.toml <<'EOF'
 [server]
 listen = ":8080"
 lifespan = "168h"
+# Required if you enable ip_allowlist behind a reverse proxy.
+# trusted_proxies = ["127.0.0.1/32"]
 
 [security]
 secret_file = "/run/secrets/simpleauth.key"
@@ -127,6 +129,8 @@ See `config.example.toml` for all options:
 | `server.cookie_name` | `__Http-simpleauth-token` | Cookie name |
 | `server.html_path` | `web` | Path to HTML templates |
 | `server.verbose` | `false` | Debug logging |
+| `server.client_ip_header` | `X-Simpleauth-Client-IP` | Header to read client IP from when direct peer is trusted |
+| `server.trusted_proxies` | `[]` | Direct proxy IPs/CIDRs allowed to provide `server.client_ip_header` |
 | `security.secret_file` | (none) | Path to raw 64-byte secret file |
 | `security.secret_env` | (none) | Env var name containing base64 secret |
 | `users.file` | (none) | Path to htpasswd-format users file |
@@ -151,6 +155,7 @@ Dokploy can poll this endpoint for service health.
 - **Passwords**: use `go run ./cmd/crypt` to generate SHA256 hashes; store in a file
 - **Token lifespan**: `168h` (7 days) is reasonable; shorter for high-security
 - **IP allowlist**: enable only if you have static IPs for privileged users
+- **Trusted proxies**: if `ip_allowlist` is enabled behind Caddy, set `server.trusted_proxies` to the Caddy peer IP/CIDR and send `X-Simpleauth-Client-IP {client_ip}`
 - **Verbose logging**: `false` in production
 
 ## Troubleshooting
@@ -187,8 +192,9 @@ To share auth cookies across `app.example.com` and `api.example.com`, configure 
 ```caddyfile
 forward_auth localhost:8080 {
   uri /
+  header_up X-Simpleauth-Client-IP {client_ip}
   header_up X-Simpleauth-Domain example.com
 }
 ```
 
-No additional Simpleauth configuration needed.
+If `ip_allowlist` is enabled, also configure `server.trusted_proxies` in Simpleauth with Caddy's direct peer IP/CIDR.

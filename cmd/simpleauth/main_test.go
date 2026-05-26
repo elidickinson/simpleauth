@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,6 +34,8 @@ func setupGlobals(t *testing.T) func() {
 	prevVerbose := verbose
 	prevIPAllowlist := ipAllowlist
 	prevIPAllowlistUsers := ipAllowlistUsers
+	prevClientIPHeader := clientIPHeader
+	prevTrustedProxies := trustedProxies
 
 	// Generate a password hash for "testuser" / "testpass"
 	c := crypt.SHA256.New()
@@ -49,6 +52,8 @@ func setupGlobals(t *testing.T) func() {
 	verbose = false
 	ipAllowlist = nil
 	ipAllowlistUsers = nil
+	clientIPHeader = "X-Simpleauth-Client-IP"
+	trustedProxies = nil
 
 	return func() {
 		secret = prevSecret
@@ -59,6 +64,8 @@ func setupGlobals(t *testing.T) func() {
 		verbose = prevVerbose
 		ipAllowlist = prevIPAllowlist
 		ipAllowlistUsers = prevIPAllowlistUsers
+		clientIPHeader = prevClientIPHeader
+		trustedProxies = prevTrustedProxies
 	}
 }
 
@@ -66,21 +73,34 @@ func setupGlobals(t *testing.T) func() {
 func TestClientIP(t *testing.T) {
 	tests := []struct {
 		name       string
-		xRealIP    string
+		headerIP   string
 		remoteAddr string
+		trusted    bool
 		want       string
 	}{
-		{"X-Real-IP takes priority", "10.0.0.1", "192.168.1.1:12345", "10.0.0.1"},
-		{"falls back to RemoteAddr host", "", "192.168.1.1:12345", "192.168.1.1"},
-		{"IPv6 RemoteAddr", "", "[::1]:12345", "::1"},
-		{"no port in RemoteAddr", "", "192.168.1.1", "192.168.1.1"},
+		{"trusted proxy header takes priority", "10.0.0.1", "192.168.1.1:12345", true, "10.0.0.1"},
+		{"untrusted proxy header ignored", "10.0.0.1", "192.168.1.1:12345", false, "192.168.1.1"},
+		{"falls back to RemoteAddr host", "", "192.168.1.1:12345", false, "192.168.1.1"},
+		{"IPv6 RemoteAddr", "", "[::1]:12345", false, "::1"},
+		{"no port in RemoteAddr", "", "192.168.1.1", false, "192.168.1.1"},
+		{"multi-value header ignored", "10.0.0.1, 10.0.0.2", "192.168.1.1:12345", true, "192.168.1.1"},
+		{"invalid header ignored", "not-an-ip", "192.168.1.1:12345", true, "192.168.1.1"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			cleanup := setupGlobals(t)
+			defer cleanup()
+			if tc.trusted {
+				_, ipNet, err := net.ParseCIDR("192.168.1.1/32")
+				if err != nil {
+					t.Fatal(err)
+				}
+				trustedProxies = []*net.IPNet{ipNet}
+			}
 			req := httptest.NewRequest("GET", "/", nil)
 			req.RemoteAddr = tc.remoteAddr
-			if tc.xRealIP != "" {
-				req.Header.Set("X-Real-IP", tc.xRealIP)
+			if tc.headerIP != "" {
+				req.Header.Set(clientIPHeader, tc.headerIP)
 			}
 			if got := clientIP(req); got != tc.want {
 				t.Errorf("clientIP() = %q, want %q", got, tc.want)
@@ -215,6 +235,90 @@ func TestIPAllowlistRoundTrip(t *testing.T) {
 	}
 }
 
+// TestIPAllowlistRoundTripBehindTrustedProxy verifies that a trusted proxy's
+// configured client IP header is used for the allowlist instead of the proxy IP.
+func TestIPAllowlistRoundTripBehindTrustedProxy(t *testing.T) {
+	cleanup := setupGlobals(t)
+	defer cleanup()
+
+	_, proxyNet, err := net.ParseCIDR("192.168.1.1/32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trustedProxies = []*net.IPNet{proxyNet}
+
+	ipAllowlist = ipallow.New(1 * time.Hour)
+	defer ipAllowlist.Stop()
+	ipAllowlistUsers = map[string]bool{"testuser": true}
+
+	loginReq := httptest.NewRequest("GET", "/", nil)
+	loginReq.RemoteAddr = "192.168.1.1:9999"
+	loginReq.Header.Set(clientIPHeader, "10.0.0.42")
+	loginReq.SetBasicAuth("testuser", "testpass")
+	loginReq.Header.Set("X-Simpleauth-Login", "true")
+	loginW := httptest.NewRecorder()
+
+	rootHandler(loginW, loginReq)
+
+	if loginW.Code != http.StatusTeapot {
+		t.Fatalf("login status = %d, want 418", loginW.Code)
+	}
+
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "192.168.1.1:8888"
+	req.Header.Set(clientIPHeader, "10.0.0.42")
+	w := httptest.NewRecorder()
+
+	rootHandler(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200 — allowlisted proxied client IP should pass", w.Code)
+	}
+	if got := w.Header().Get("X-Simpleauth-Username"); got != "testuser" {
+		t.Errorf("X-Simpleauth-Username = %q, want %q", got, "testuser")
+	}
+
+	untrustedClientReq := httptest.NewRequest("GET", "/", nil)
+	untrustedClientReq.RemoteAddr = "192.168.1.1:7777"
+	untrustedClientReq.Header.Set(clientIPHeader, "10.0.0.99")
+	untrustedClientW := httptest.NewRecorder()
+
+	rootHandler(untrustedClientW, untrustedClientReq)
+
+	if untrustedClientW.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401 — different proxied client IP should not pass", untrustedClientW.Code)
+	}
+}
+
+// TestIPAllowlistIgnoresClientIPHeaderFromUntrustedPeer verifies that direct
+// clients cannot spoof an allowlisted IP with the configured client IP header.
+func TestIPAllowlistIgnoresClientIPHeaderFromUntrustedPeer(t *testing.T) {
+	cleanup := setupGlobals(t)
+	defer cleanup()
+
+	_, proxyNet, err := net.ParseCIDR("192.168.1.1/32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trustedProxies = []*net.IPNet{proxyNet}
+
+	ipAllowlist = ipallow.New(1 * time.Hour)
+	defer ipAllowlist.Stop()
+	ipAllowlistUsers = map[string]bool{"testuser": true}
+	ipAllowlist.Add("10.0.0.42", "testuser")
+
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "203.0.113.10:9999"
+	req.Header.Set(clientIPHeader, "10.0.0.42")
+	w := httptest.NewRecorder()
+
+	rootHandler(w, req)
+
+	if w.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401 — untrusted peers must not spoof client IP header", w.Code)
+	}
+}
+
 // TestIPAllowlistNotTriggeredForRegularUser verifies that logging in as a
 // non-allowlist user does NOT add the IP to the allowlist.
 func TestIPAllowlistNotTriggeredForRegularUser(t *testing.T) {
@@ -336,7 +440,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "valid file-based config",
 			cfg: Config{
-				Server:   ServerConfig{Listen: ":8080", Lifespan: "1h", CookieName: "test", HTMLPath: "web", Verbose: false},
+				Server:   ServerConfig{Listen: ":8080", Lifespan: "1h", CookieName: "test", HTMLPath: "web", Verbose: false, TrustedProxies: []string{"127.0.0.1/32"}},
 				Users:    UsersConfig{File: "/etc/passwd"},
 				Security: SecurityConfig{SecretFile: "/etc/key"},
 			},
@@ -430,6 +534,15 @@ func TestValidate(t *testing.T) {
 				Server:   ServerConfig{Lifespan: "1h"},
 				Users:    UsersConfig{File: "/etc/passwd"},
 				IPAllow:  IPAllowConfig{Users: []string{"admin"}, TTL: "-1h"},
+				Security: SecurityConfig{SecretFile: "/etc/key"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid trusted proxy",
+			cfg: Config{
+				Server:   ServerConfig{Lifespan: "1h", TrustedProxies: []string{"not-a-cidr"}},
+				Users:    UsersConfig{File: "/etc/passwd"},
 				Security: SecurityConfig{SecretFile: "/etc/key"},
 			},
 			wantErr: true,

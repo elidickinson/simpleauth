@@ -38,12 +38,15 @@ type Config struct {
 }
 
 type ServerConfig struct {
-	Listen     string        `toml:"listen"`
-	Lifespan   string        `toml:"lifespan"`
-	lifespan   time.Duration // parsed in Validate; valid after Validate()
-	CookieName string        `toml:"cookie_name"`
-	HTMLPath   string        `toml:"html_path"`
-	Verbose    bool          `toml:"verbose"`
+	Listen         string        `toml:"listen"`
+	Lifespan       string        `toml:"lifespan"`
+	lifespan       time.Duration // parsed in Validate; valid after Validate()
+	CookieName     string        `toml:"cookie_name"`
+	HTMLPath       string        `toml:"html_path"`
+	Verbose        bool          `toml:"verbose"`
+	ClientIPHeader string        `toml:"client_ip_header"`
+	TrustedProxies []string      `toml:"trusted_proxies"`
+	trustedProxies []*net.IPNet  // parsed in Validate; valid after Validate()
 }
 
 type UsersConfig struct {
@@ -111,6 +114,29 @@ func (c *Config) Validate() error {
 	}
 	if c.Server.HTMLPath == "" {
 		c.Server.HTMLPath = "web"
+	}
+	if c.Server.ClientIPHeader == "" {
+		c.Server.ClientIPHeader = "X-Simpleauth-Client-IP"
+	}
+	c.Server.trustedProxies = nil
+	for _, cidr := range c.Server.TrustedProxies {
+		cidr = strings.TrimSpace(cidr)
+		if cidr == "" {
+			return fmt.Errorf("server.trusted_proxies contains empty entry")
+		}
+		_, ipNet, err := net.ParseCIDR(cidr)
+		if err != nil {
+			if ip := net.ParseIP(cidr); ip != nil {
+				bits := 32
+				if ip.To4() == nil {
+					bits = 128
+				}
+				ipNet = &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)}
+			} else {
+				return fmt.Errorf("invalid server.trusted_proxies entry %q: %w", cidr, err)
+			}
+		}
+		c.Server.trustedProxies = append(c.Server.trustedProxies, ipNet)
 	}
 
 	// Users: require at least one source
@@ -260,6 +286,8 @@ var lifespan time.Duration
 var cryptedPasswords map[string]string
 var loginHtml []byte
 var verbose bool
+var clientIPHeader string
+var trustedProxies []*net.IPNet
 
 func debugf(format string, v ...any) {
 	if verbose {
@@ -267,15 +295,41 @@ func debugf(format string, v ...any) {
 	}
 }
 
-func clientIP(req *http.Request) string {
-	if ip := req.Header.Get("X-Real-IP"); ip != "" {
-		return ip
-	}
+func remoteIP(req *http.Request) string {
 	host, _, err := net.SplitHostPort(req.RemoteAddr)
 	if err != nil {
 		return req.RemoteAddr
 	}
 	return host
+}
+
+func trustedProxy(ip string) bool {
+	parsed := net.ParseIP(ip)
+	if parsed == nil {
+		return false
+	}
+	for _, proxy := range trustedProxies {
+		if proxy.Contains(parsed) {
+			return true
+		}
+	}
+	return false
+}
+
+func clientIP(req *http.Request) string {
+	remote := remoteIP(req)
+	if clientIPHeader != "" && trustedProxy(remote) {
+		headerValue := strings.TrimSpace(req.Header.Get(clientIPHeader))
+		if headerValue != "" && !strings.Contains(headerValue, ",") {
+			if ip := net.ParseIP(headerValue); ip != nil {
+				return ip.String()
+			}
+			debugf("ignoring invalid %s header from trusted proxy: %q", clientIPHeader, headerValue)
+		} else if headerValue != "" {
+			debugf("ignoring multi-value %s header from trusted proxy: %q", clientIPHeader, headerValue)
+		}
+	}
+	return remote
 }
 
 func authenticationValid(username, password string) bool {
@@ -452,6 +506,8 @@ func main() {
 	lifespan = cfg.Server.lifespan
 	cookieName = cfg.Server.CookieName
 	verbose = cfg.Server.Verbose
+	clientIPHeader = cfg.Server.ClientIPHeader
+	trustedProxies = cfg.Server.trustedProxies
 
 	secret, err = cfg.getSecret()
 	if err != nil {

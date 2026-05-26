@@ -41,6 +41,8 @@ See `config.example.toml`. Minimal example:
 listen = ":8080"
 lifespan = "168h"
 html_path = "web"
+# Required for IP allowlisting behind a reverse proxy.
+# trusted_proxies = ["127.0.0.1/32"]
 
 [security]
 secret_file = "/run/secrets/simpleauth.key"
@@ -87,7 +89,13 @@ Two ways to define users:
 
 If enabled, successful logins from users in `ip_allowlist.users` cause their IP to be allowlisted for `ip_allowlist.ttl` (default 24h). Subsequent requests from that IP bypass authentication.
 
+When Simpleauth runs behind a reverse proxy, configure `server.trusted_proxies` with the proxy's direct peer IP/CIDR and configure the proxy to set `server.client_ip_header` (default `X-Simpleauth-Client-IP`) to exactly one client IP. Simpleauth ignores client IP headers from untrusted peers, invalid IPs, and comma-separated multi-value headers.
+
 ```toml
+[server]
+trusted_proxies = ["127.0.0.1/32"]
+client_ip_header = "X-Simpleauth-Client-IP"
+
 [ip_allowlist]
 users = ["admin", "ops"]
 ttl = "24h"
@@ -102,6 +110,8 @@ ttl = "24h"
 | `server.cookie_name` | `__Http-simpleauth-token` | Cookie name |
 | `server.html_path` | `web` | Directory containing `login.html` |
 | `server.verbose` | `false` | Enable debug logging |
+| `server.client_ip_header` | `X-Simpleauth-Client-IP` | Header to read client IP from when direct peer is trusted |
+| `server.trusted_proxies` | `[]` | Direct proxy IPs/CIDRs allowed to provide `server.client_ip_header` |
 
 # Docker Deployment
 
@@ -176,6 +186,7 @@ The `users` count reveals how many accounts are configured. If this is sensitive
 private.example.com {
   forward_auth localhost:8080 {
     uri /
+    header_up X-Simpleauth-Client-IP {client_ip}
     copy_headers X-Simpleauth-Username
   }
   respond "Hello, {http.request.header.X-Simpleauth-Username}!"
@@ -187,12 +198,13 @@ Domain-scoped cookies (share across subdomains):
 ```caddyfile
 forward_auth localhost:8080 {
   uri /
+  header_up X-Simpleauth-Client-IP {client_ip}
   copy_headers X-Simpleauth-Username
   header_up X-Simpleauth-Domain example.com
 }
 ```
 
-**Note:** `X-Simpleauth-Domain` is trusted from your reverse proxy only. Ensure your proxy strips this header from inbound client requests to prevent spoofing.
+**Note:** `X-Simpleauth-Domain` and `X-Simpleauth-Client-IP` are trusted from your reverse proxy only. Ensure Simpleauth is not directly exposed to the internet. If Caddy itself is behind another proxy or CDN, configure Caddy's global `trusted_proxies` and `trusted_proxies_strict` so `{client_ip}` cannot be spoofed.
 
 Filter cookie from backend requests:
 
