@@ -182,25 +182,40 @@ The `users` count reveals how many accounts are configured. If this is sensitive
 
 # Caddy Integration
 
+Use Caddy 2.11.2 or newer. Older Caddy versions have a `forward_auth copy_headers` issue where client-supplied identity headers may not be stripped before copied auth headers are applied.
+
 ```caddyfile
 private.example.com {
-  forward_auth localhost:8080 {
-    uri /
-    header_up X-Simpleauth-Client-IP {client_ip}
-    copy_headers X-Simpleauth-Username
+  route {
+    header {
+      request -X-Simpleauth-*
+    }
+
+    forward_auth localhost:8080 {
+      uri /
+      header_up X-Simpleauth-Client-IP {client_ip}
+      copy_headers X-Simpleauth-Username
+    }
+
+    respond "Hello, {http.request.header.X-Simpleauth-Username}!"
   }
-  respond "Hello, {http.request.header.X-Simpleauth-Username}!"
 }
 ```
 
 Domain-scoped cookies (share across subdomains):
 
 ```caddyfile
-forward_auth localhost:8080 {
-  uri /
-  header_up X-Simpleauth-Client-IP {client_ip}
-  copy_headers X-Simpleauth-Username
-  header_up X-Simpleauth-Domain example.com
+route {
+  header {
+    request -X-Simpleauth-*
+  }
+
+  forward_auth localhost:8080 {
+    uri /
+    header_up X-Simpleauth-Client-IP {client_ip}
+    copy_headers X-Simpleauth-Username
+    header_up X-Simpleauth-Domain example.com
+  }
 }
 ```
 

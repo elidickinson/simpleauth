@@ -190,11 +190,19 @@ To share auth cookies across `app.example.com` and `api.example.com`, configure 
 
 **Caddy:**
 ```caddyfile
-forward_auth localhost:8080 {
-  uri /
-  header_up X-Simpleauth-Client-IP {client_ip}
-  header_up X-Simpleauth-Domain example.com
+route {
+  header {
+    request -X-Simpleauth-*
+  }
+
+  forward_auth localhost:8080 {
+    uri /
+    header_up X-Simpleauth-Client-IP {client_ip}
+    header_up X-Simpleauth-Domain example.com
+  }
 }
 ```
+
+Use Caddy 2.11.2 or newer. The `request -X-Simpleauth-*` rule strips client-supplied Simpleauth headers before `forward_auth` sets trusted values.
 
 If `ip_allowlist` is enabled, also configure `server.trusted_proxies` in Simpleauth with Caddy's direct peer IP/CIDR.
