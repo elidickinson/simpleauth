@@ -187,6 +187,7 @@ private.example.com {
 
     forward_auth localhost:8080 {
       uri /
+      header_up Host {hostport}
       header_up X-Simpleauth-Client-IP {client_ip}
       copy_headers X-Simpleauth-Username
     }
@@ -206,6 +207,7 @@ route {
 
   forward_auth localhost:8080 {
     uri /
+    header_up Host {hostport}
     header_up X-Simpleauth-Client-IP {client_ip}
     copy_headers X-Simpleauth-Username
     header_up X-Simpleauth-Domain example.com
@@ -213,7 +215,7 @@ route {
 }
 ```
 
-**Note:** `X-Simpleauth-Domain` and `X-Simpleauth-Client-IP` are trusted from your reverse proxy only. Ensure Simpleauth is not directly exposed to the internet. If Caddy itself is behind another proxy or CDN, configure Caddy's global `trusted_proxies` and `trusted_proxies_strict` so `{client_ip}` cannot be spoofed.
+**Note:** `forward_auth` uses Caddy's `reverse_proxy` transport, so set `header_up Host {hostport}` to preserve the original request host and port for Simpleauth. `X-Simpleauth-Domain` and `X-Simpleauth-Client-IP` are trusted from your reverse proxy only. Ensure Simpleauth is not directly exposed to the internet. If Caddy itself is behind another proxy or CDN, configure Caddy's global `trusted_proxies` and `trusted_proxies_strict` so `{client_ip}` cannot be spoofed.
 
 Filter cookie from backend requests:
 

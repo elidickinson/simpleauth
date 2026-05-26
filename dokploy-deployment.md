@@ -195,12 +195,13 @@ route {
 
   forward_auth localhost:8080 {
     uri /
+    header_up Host {hostport}
     header_up X-Simpleauth-Client-IP {client_ip}
     header_up X-Simpleauth-Domain example.com
   }
 }
 ```
 
-Use Caddy 2.11.2 or newer. The `request -X-Simpleauth-*` rule strips client-supplied Simpleauth headers before `forward_auth` sets trusted values.
+Use Caddy 2.11.2 or newer. The `request -X-Simpleauth-*` rule strips client-supplied Simpleauth headers before `forward_auth` sets trusted values. Because `forward_auth` uses Caddy's `reverse_proxy` transport, set `header_up Host {hostport}` to preserve the original request host and port for Simpleauth.
 
 If `ip_allowlist` is enabled, also configure `server.trusted_proxies` in Simpleauth with Caddy's direct peer IP/CIDR.
