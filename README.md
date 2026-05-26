@@ -8,7 +8,7 @@
 > * **Container-First** - Native Dokploy support with comprehensive deployment docs
 > * **Hardened Security** - HttpOnly, Secure, and SameSite cookies; cache controls; anti-indexing headers
 > * **Better UX** - Mobile-responsive login with descriptive error messages and clear status codes
-> * **Health Endpoint** - `/health` endpoint reports configuration status for monitoring
+> * **Health Endpoint** - `/health` endpoint reports minimal service status for monitoring
 
 This is a stateless forward-auth provider. Tested with Caddy, works with Traefik.
 
@@ -170,15 +170,9 @@ docker run -d \
 
 ```json
 {
-  "status": "healthy",
-  "users": 2,
-  "secret_set": true,
-  "uptime": "3h14m20s",
-  "allowlisted_ips": 0
+  "status": "healthy"
 }
 ```
-
-The `users` count reveals how many accounts are configured. If this is sensitive, firewall the endpoint or place it behind internal network only.
 
 # Caddy Integration
 

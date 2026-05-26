@@ -428,6 +428,11 @@ func TestHealthHandler(t *testing.T) {
 	if body["status"] != "healthy" {
 		t.Errorf("status = %q, want %q", body["status"], "healthy")
 	}
+	for _, key := range []string{"users", "secret_set", "uptime", "allowlisted_ips", "errors"} {
+		if _, ok := body[key]; ok {
+			t.Errorf("health response includes %q, want omitted", key)
+		}
+	}
 }
 
 // TestValidate covers Config.Validate error cases.

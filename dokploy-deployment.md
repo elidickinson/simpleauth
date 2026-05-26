@@ -144,7 +144,7 @@ Health check at `/health`:
 
 ```bash
 curl http://your-app:8080/health
-# {"status":"healthy","users":2,"secret_set":true,"uptime":"3h14m20s"}
+# {"status":"healthy"}
 ```
 
 Dokploy can poll this endpoint for service health.
@@ -174,9 +174,7 @@ Your `passwd` file has malformed content. Each line must be `username:hash`. Use
 
 ### Health check shows "unhealthy"
 
-Check `/health` response for error details:
-- `no users configured` → your `passwd` file is empty or path wrong
-- `secret not properly configured` → secret file missing or too short
+Check container logs for startup/configuration errors.
 
 ### Container fails to start
 

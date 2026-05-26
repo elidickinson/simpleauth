@@ -470,13 +470,7 @@ func healthHandler(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("X-Robots-Tag", "noindex")
 	status := map[string]interface{}{
-		"status":     "healthy",
-		"users":      len(cryptedPasswords),
-		"secret_set": len(secret) >= 64,
-		"uptime":     time.Since(startTime).String(),
-	}
-	if ipAllowlist != nil {
-		status["allowlisted_ips"] = ipAllowlist.Len()
+		"status": "healthy",
 	}
 	var errors []string
 	if len(cryptedPasswords) == 0 {
@@ -488,7 +482,6 @@ func healthHandler(w http.ResponseWriter, req *http.Request) {
 	if len(errors) > 0 {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		status["status"] = "unhealthy"
-		status["errors"] = errors
 	}
 	json.NewEncoder(w).Encode(status)
 }
@@ -554,6 +547,14 @@ func main() {
 	http.HandleFunc("/", rootHandler)
 	http.HandleFunc("/health", healthHandler)
 
+	server := &http.Server{
+		Addr:              cfg.Server.Listen,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
 	fmt.Println("listening on", cfg.Server.Listen)
-	log.Fatal(http.ListenAndServe(cfg.Server.Listen, nil))
+	log.Fatal(server.ListenAndServe())
 }
