@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"git.woozle.org/neale/simpleauth/pkg/ipallow"
@@ -22,6 +23,11 @@ import (
 )
 
 const DefaultCookieName = "__Http-simpleauth-token"
+
+const (
+	authFailureLimit  = 5
+	authFailureWindow = 5 * time.Minute
+)
 
 var (
 	secret           []byte
@@ -288,6 +294,8 @@ var loginHtml []byte
 var verbose bool
 var clientIPHeader string
 var trustedProxies []*net.IPNet
+var authFailures = make(map[string][]time.Time)
+var authFailuresMu sync.Mutex
 
 func debugf(format string, v ...any) {
 	if verbose {
@@ -351,15 +359,68 @@ func authenticationValid(username, password string) bool {
 	return false
 }
 
-func usernameIfAuthenticated(req *http.Request) string {
+func authFailureKey(req *http.Request, username string) string {
+	return clientIP(req) + "\x00" + username
+}
+
+func authRateLimited(key string) bool {
+	now := time.Now()
+	cutoff := now.Add(-authFailureWindow)
+
+	authFailuresMu.Lock()
+	defer authFailuresMu.Unlock()
+
+	failures := authFailures[key][:0]
+	for _, failure := range authFailures[key] {
+		if failure.After(cutoff) {
+			failures = append(failures, failure)
+		}
+	}
+	if len(failures) == 0 {
+		delete(authFailures, key)
+		return false
+	}
+	authFailures[key] = failures
+	return len(failures) >= authFailureLimit
+}
+
+func recordAuthFailure(key string) {
+	now := time.Now()
+	cutoff := now.Add(-authFailureWindow)
+
+	authFailuresMu.Lock()
+	for k, failures := range authFailures {
+		kept := failures[:0]
+		for _, failure := range failures {
+			if failure.After(cutoff) {
+				kept = append(kept, failure)
+			}
+		}
+		if len(kept) == 0 {
+			delete(authFailures, k)
+		} else {
+			authFailures[k] = kept
+		}
+	}
+	authFailures[key] = append(authFailures[key], now)
+	authFailuresMu.Unlock()
+}
+
+func usernameIfAuthenticated(req *http.Request) (string, bool) {
 	if authUsername, authPassword, ok := req.BasicAuth(); ok {
 		authUsername = strings.ToLower(authUsername)
+		key := authFailureKey(req, authUsername)
+		if authRateLimited(key) {
+			debugf("basic auth rate limited username:%v", authUsername)
+			return "", true
+		}
 		if authenticationValid(authUsername, authPassword) {
 			debugf("basic auth succeeded username:%v", authUsername)
-			return authUsername
+			return authUsername, false
 		}
+		recordAuthFailure(key)
 		debugf("basic auth failed username:%v", authUsername)
-		return ""
+		return "", false
 	}
 
 	ncookies := 0
@@ -376,7 +437,7 @@ func usernameIfAuthenticated(req *http.Request) string {
 		valid := t.Valid(secret)
 		debugf("cookie %d valid:%v username:%v", ncookies, valid, t.Username)
 		if valid {
-			return t.Username
+			return t.Username, false
 		}
 	}
 	if ncookies == 0 {
@@ -387,15 +448,15 @@ func usernameIfAuthenticated(req *http.Request) string {
 		ip := clientIP(req)
 		if username := ipAllowlist.Check(ip); username != "" {
 			debugf("ip allowlist match ip:%s username:%s", ip, username)
-			return username
+			return username, false
 		}
 	}
-	return ""
+	return "", false
 }
 
 func rootHandler(w http.ResponseWriter, req *http.Request) {
 	var status string
-	username := usernameIfAuthenticated(req)
+	username, rateLimited := usernameIfAuthenticated(req)
 	login := req.Header.Get("X-Simpleauth-Login") == "true"
 
 	if username == "" {
@@ -448,7 +509,9 @@ func rootHandler(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 
-	if username != "" && login {
+	if rateLimited {
+		w.WriteHeader(http.StatusTooManyRequests)
+	} else if username != "" && login {
 		w.WriteHeader(http.StatusTeapot)
 	} else {
 		w.WriteHeader(http.StatusUnauthorized)

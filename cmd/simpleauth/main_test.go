@@ -36,6 +36,7 @@ func setupGlobals(t *testing.T) func() {
 	prevIPAllowlistUsers := ipAllowlistUsers
 	prevClientIPHeader := clientIPHeader
 	prevTrustedProxies := trustedProxies
+	prevAuthFailures := authFailures
 
 	// Generate a password hash for "testuser" / "testpass"
 	c := crypt.SHA256.New()
@@ -54,6 +55,7 @@ func setupGlobals(t *testing.T) func() {
 	ipAllowlistUsers = nil
 	clientIPHeader = "X-Simpleauth-Client-IP"
 	trustedProxies = nil
+	authFailures = make(map[string][]time.Time)
 
 	return func() {
 		secret = prevSecret
@@ -66,6 +68,7 @@ func setupGlobals(t *testing.T) func() {
 		ipAllowlistUsers = prevIPAllowlistUsers
 		clientIPHeader = prevClientIPHeader
 		trustedProxies = prevTrustedProxies
+		authFailures = prevAuthFailures
 	}
 }
 
@@ -193,6 +196,79 @@ func TestBadBasicAuthBlocksFallthrough(t *testing.T) {
 
 	if w.Code != http.StatusUnauthorized {
 		t.Errorf("status = %d, want 401 — bad Basic Auth must not fall through to IP allowlist", w.Code)
+	}
+}
+
+func TestBasicAuthRateLimit(t *testing.T) {
+	cleanup := setupGlobals(t)
+	defer cleanup()
+
+	for i := 0; i < authFailureLimit; i++ {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = "192.0.2.10:12345"
+		req.SetBasicAuth("testuser", "wrongpassword")
+		w := httptest.NewRecorder()
+
+		rootHandler(w, req)
+
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d status = %d, want 401", i+1, w.Code)
+		}
+	}
+
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "192.0.2.10:12345"
+	req.SetBasicAuth("testuser", "wrongpassword")
+	w := httptest.NewRecorder()
+
+	rootHandler(w, req)
+
+	if w.Code != http.StatusTooManyRequests {
+		t.Errorf("status = %d, want 429", w.Code)
+	}
+}
+
+func TestBasicAuthSuccessDoesNotClearFailureCount(t *testing.T) {
+	cleanup := setupGlobals(t)
+	defer cleanup()
+
+	for i := 0; i < authFailureLimit-1; i++ {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = "192.0.2.20:12345"
+		req.SetBasicAuth("testuser", "wrongpassword")
+		w := httptest.NewRecorder()
+		rootHandler(w, req)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("failed attempt %d status = %d, want 401", i+1, w.Code)
+		}
+	}
+
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "192.0.2.20:12345"
+	req.SetBasicAuth("testuser", "testpass")
+	req.Header.Set("X-Simpleauth-Login", "true")
+	w := httptest.NewRecorder()
+	rootHandler(w, req)
+	if w.Code != http.StatusTeapot {
+		t.Fatalf("successful login status = %d, want 418", w.Code)
+	}
+
+	req = httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "192.0.2.20:12345"
+	req.SetBasicAuth("testuser", "wrongpassword")
+	w = httptest.NewRecorder()
+	rootHandler(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("final allowed failed attempt status = %d, want 401", w.Code)
+	}
+
+	req = httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "192.0.2.20:12345"
+	req.SetBasicAuth("testuser", "wrongpassword")
+	w = httptest.NewRecorder()
+	rootHandler(w, req)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("rate-limited attempt status = %d, want 429", w.Code)
 	}
 }
 

@@ -237,6 +237,7 @@ reverse_proxy backend:8080 {
 | 200 | Valid | Forward to backend |
 | 418 | Login success | Set cookie, browser reloads |
 | 401 | Failure | Show login form |
+| 429 | Too many failed Basic Auth attempts | Show login form |
 
 We use 418 (I'm a teapot) on login success so the Set-Cookie header reaches the browser without the forward-auth proxy swallowing it.
 
