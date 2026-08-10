@@ -41,8 +41,9 @@ cat > config.toml <<'EOF'
 [server]
 listen = ":8080"
 lifespan = "168h"
-# Required if you enable ip_allowlist behind a reverse proxy.
-# trusted_proxies = ["127.0.0.1/32"]
+# Required: Caddy/Traefik's direct peer address or CIDR. In Swarm this is the
+# overlay network range, not 127.0.0.1.
+trusted_proxies = ["10.0.0.0/24"]
 
 [security]
 secret_file = "/run/secrets/simpleauth.key"
@@ -130,7 +131,7 @@ See `config.example.toml` for all options:
 | `server.html_path` | `web` | Path to HTML templates |
 | `server.verbose` | `false` | Debug logging |
 | `server.client_ip_header` | `X-Simpleauth-Client-IP` | Header to read client IP from when direct peer is trusted |
-| `server.trusted_proxies` | `[]` | Direct proxy IPs/CIDRs allowed to provide `server.client_ip_header` |
+| `server.trusted_proxies` | (required) | Direct proxy IPs/CIDRs allowed to provide `server.client_ip_header`; must not be empty |
 | `security.secret_file` | (none) | Path to raw 64-byte secret file |
 | `security.secret_env` | (none) | Env var name containing base64 secret |
 | `users.file` | (none) | Path to users file (username:bcrypt-hash lines) |
@@ -152,10 +153,10 @@ Dokploy can poll this endpoint for service health.
 ## Production Best Practices
 
 - **Secret**: generate with `openssl rand -base64 64`, store as file (mounted secret) or env var
-- **Passwords**: use `go run ./cmd/crypt` to generate SHA256 hashes; store in a file
+- **Passwords**: use `go run ./cmd/crypt` to generate bcrypt hashes; store in a file
 - **Token lifespan**: `168h` (7 days) is reasonable; shorter for high-security
 - **IP allowlist**: enable only if you have static IPs for privileged users
-- **Trusted proxies**: if `ip_allowlist` is enabled behind Caddy, set `server.trusted_proxies` to the Caddy peer IP/CIDR and send `X-Simpleauth-Client-IP {client_ip}`
+- **Trusted proxies**: `server.trusted_proxies` is required and must name Caddy/Traefik's peer IP or CIDR; also send `X-Simpleauth-Client-IP {client_ip}`. Task addresses change on redeploy, so trust the overlay network range rather than one address
 - **Verbose logging**: `false` in production
 
 ## Troubleshooting
@@ -204,4 +205,4 @@ route {
 
 Use Caddy 2.11.2 or newer. The `request -X-Simpleauth-*` rule strips client-supplied Simpleauth headers before `forward_auth` sets trusted values. Because `forward_auth` uses Caddy's `reverse_proxy` transport, set `header_up Host {hostport}` to preserve the original request host and port for Simpleauth.
 
-If `ip_allowlist` is enabled, also configure `server.trusted_proxies` in Simpleauth with Caddy's direct peer IP/CIDR.
+Configure `server.trusted_proxies` in Simpleauth with Caddy's direct peer IP or CIDR. It is required and startup fails if it is empty.

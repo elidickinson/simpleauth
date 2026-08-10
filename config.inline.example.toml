@@ -3,9 +3,10 @@ listen = ":8080"
 lifespan = "168h"
 html_path = "web"
 verbose = true
-# Header set by a trusted reverse proxy when IP allowlisting is enabled.
+# Header set by a trusted reverse proxy.
 client_ip_header = "X-Simpleauth-Client-IP"
-# trusted_proxies = ["127.0.0.1/32"]
+# Required. Use the Docker network CIDR when the proxy is a separate container.
+trusted_proxies = ["127.0.0.1/32"]
 
 [security]
 secret_env = "SIMPLEAUTH_SECRET"

@@ -41,8 +41,9 @@ See `config.example.toml`. Minimal example:
 listen = ":8080"
 lifespan = "168h"
 html_path = "web"
-# Required for IP allowlisting behind a reverse proxy.
-# trusted_proxies = ["127.0.0.1/32"]
+# Required: your reverse proxy's direct peer address or CIDR. Use your container
+# network's pinned subnet when the proxy runs in its own container (see below).
+trusted_proxies = ["172.28.0.0/16"]
 
 [security]
 secret_file = "/run/secrets/simpleauth.key"
@@ -89,11 +90,23 @@ Two ways to define users:
 
 If enabled, successful logins from users in `ip_allowlist.users` cause their IP to be allowlisted for `ip_allowlist.ttl` (default 24h). Subsequent requests from that IP bypass authentication.
 
-When Simpleauth runs behind a reverse proxy, configure `server.trusted_proxies` with the proxy's direct peer IP/CIDR and configure the proxy to set `server.client_ip_header` (default `X-Simpleauth-Client-IP`) to exactly one client IP. Simpleauth ignores client IP headers from untrusted peers, invalid IPs, and comma-separated multi-value headers.
+Configure the proxy to set `server.client_ip_header` (default `X-Simpleauth-Client-IP`) to exactly one client IP. Simpleauth ignores client IP headers from untrusted peers, invalid IPs, and comma-separated multi-value headers.
+
+Getting `server.trusted_proxies` right matters most here: it is required and must not be empty, because otherwise every request appears to come from the proxy itself — which would allowlist the proxy and authenticate all traffic as the allowlisted user. Entries may be bare addresses or CIDR ranges. Container addresses are assigned dynamically and change when containers are recreated, so when the proxy runs in its own container, pin the network subnet and trust that range rather than a single address:
+
+```yaml
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
+```
+
+Note that trusting a range means any container on that network can assert a client IP.
 
 ```toml
 [server]
-trusted_proxies = ["127.0.0.1/32"]
+trusted_proxies = ["172.28.0.0/16"]  # ["127.0.0.1/32"] if the proxy isn't containerized
 client_ip_header = "X-Simpleauth-Client-IP"
 
 [ip_allowlist]
@@ -111,7 +124,7 @@ ttl = "24h"
 | `server.html_path` | `web` | Directory containing `login.html` |
 | `server.verbose` | `false` | Enable debug logging |
 | `server.client_ip_header` | `X-Simpleauth-Client-IP` | Header to read client IP from when direct peer is trusted |
-| `server.trusted_proxies` | `[]` | Direct proxy IPs/CIDRs allowed to provide `server.client_ip_header` |
+| `server.trusted_proxies` | (required) | Direct proxy IPs/CIDRs allowed to provide `server.client_ip_header`; must not be empty |
 
 Serve simpleauth over HTTPS. The default cookie name's `__Http-` prefix requires the `Secure` flag set from a secure page, so browsers that support the prefix silently discard the session cookie over plain HTTP (except `localhost`), causing a login loop with no server-side error. Terminating TLS at a proxy satisfies this.
 

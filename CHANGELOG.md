@@ -6,6 +6,7 @@
 
 ### Breaking changes
 
+- **`server.trusted_proxies` is now required and must not be empty.** Without it every request appears to originate from the reverse proxy, which allowlisted the proxy itself (authenticating all traffic as the allowlisted user) and collapsed rate limiting onto a single shared bucket. Entries may be bare IPs or CIDR ranges; pin your container network's subnet and trust that range, since container addresses change when containers are recreated.
 - **SHA256-crypt hashes (`$5$`) no longer supported.** Passwords are now verified with bcrypt via the maintained `golang.org/x/crypto` (the unmaintained `GehirnInc/crypt` dependency was dropped).
 - Existing `$5$` hashes must be re-generated: `go run ./cmd/crypt username password`, or use `htpasswd -B`.
 - Docker image base bumped from Go 1.21 (EOL) to Go 1.25.

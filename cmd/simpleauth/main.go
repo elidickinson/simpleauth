@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"html"
 	"log"
 	"net"
 	"net/http"
@@ -129,6 +130,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Server.ClientIPHeader == "" {
 		c.Server.ClientIPHeader = "X-Simpleauth-Client-IP"
+	}
+	// Every request arrives from the reverse proxy, so without this the proxy's own
+	// address stands in for every client: rate limiting collapses to one shared
+	// bucket and ip_allowlist would allowlist the proxy itself.
+	if len(c.Server.TrustedProxies) == 0 {
+		return fmt.Errorf("server.trusted_proxies must list the reverse proxy's direct peer IP or CIDR (e.g. [\"127.0.0.1/32\"] same-host, or the Docker network CIDR when containerized)")
 	}
 	c.Server.trustedProxies = nil
 	for _, cidr := range c.Server.TrustedProxies {
@@ -335,20 +342,27 @@ func trustedProxy(ip string) bool {
 	return false
 }
 
-func clientIP(req *http.Request) string {
+// clientIP returns the address requests are attributed to. A direct peer that
+// isn't a declared proxy is the client itself. A declared proxy must supply
+// exactly one client IP; anything else leaves every request looking like it
+// came from the proxy, so it is reported rather than guessed at.
+func clientIP(req *http.Request) (string, error) {
 	remote := remoteIP(req)
-	if clientIPHeader != "" && trustedProxy(remote) {
-		headerValue := strings.TrimSpace(req.Header.Get(clientIPHeader))
-		if headerValue != "" && !strings.Contains(headerValue, ",") {
-			if ip := net.ParseIP(headerValue); ip != nil {
-				return ip.String()
-			}
-			debugf("ignoring invalid %s header from trusted proxy: %q", clientIPHeader, headerValue)
-		} else if headerValue != "" {
-			debugf("ignoring multi-value %s header from trusted proxy: %q", clientIPHeader, headerValue)
-		}
+	if !trustedProxy(remote) {
+		return remote, nil
 	}
-	return remote
+	headerValue := strings.TrimSpace(req.Header.Get(clientIPHeader))
+	switch {
+	case headerValue == "":
+		return "", fmt.Errorf("trusted proxy %s sent no %s header", remote, clientIPHeader)
+	case strings.Contains(headerValue, ","):
+		return "", fmt.Errorf("trusted proxy %s sent multi-value %s header %q", remote, clientIPHeader, headerValue)
+	}
+	ip := net.ParseIP(headerValue)
+	if ip == nil {
+		return "", fmt.Errorf("trusted proxy %s sent invalid %s header %q", remote, clientIPHeader, headerValue)
+	}
+	return ip.String(), nil
 }
 
 func authenticationValid(username, password string) bool {
@@ -364,10 +378,6 @@ func authenticationValid(username, password string) bool {
 	}
 	debugf("password verification failed for username:%v error:%v", username, err)
 	return false
-}
-
-func authFailureKey(req *http.Request) string {
-	return clientIP(req)
 }
 
 func authRateLimited(key string) bool {
@@ -413,10 +423,10 @@ func recordAuthFailure(key string) {
 	authFailuresMu.Unlock()
 }
 
-func usernameIfAuthenticated(req *http.Request) (string, bool) {
+func usernameIfAuthenticated(req *http.Request, clientIP string) (string, bool) {
 	if authUsername, authPassword, ok := req.BasicAuth(); ok {
 		authUsername = strings.ToLower(authUsername)
-		key := authFailureKey(req)
+		key := clientIP
 		if authRateLimited(key) {
 			debugf("basic auth rate limited username:%v", authUsername)
 			return "", true
@@ -456,18 +466,43 @@ func usernameIfAuthenticated(req *http.Request) (string, bool) {
 	}
 
 	if ipAllowlist != nil {
-		ip := clientIP(req)
-		if username := ipAllowlist.Check(ip); username != "" {
-			debugf("ip allowlist match ip:%s username:%s", ip, username)
+		if username := ipAllowlist.Check(clientIP); username != "" {
+			debugf("ip allowlist match ip:%s username:%s", clientIP, username)
 			return username, false
 		}
 	}
 	return "", false
 }
 
+// proxyMisconfigured reports a proxy that did not identify the client. The
+// detail (which proxy, what it sent) goes to the log rather than the response,
+// so the reply doesn't expose internal addresses to whoever is browsing.
+func proxyMisconfigured(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Robots-Tag", "noindex")
+	w.WriteHeader(http.StatusInternalServerError)
+	fmt.Fprintf(w, "<!doctype html><title>Configuration error</title>"+
+		"<h1>Configuration error</h1>"+
+		"<p>The reverse proxy in front of this site is not sending the "+
+		"<code>%s</code> header, so requests cannot be identified. "+
+		"Logins are refused until this is fixed.</p>"+
+		"<p>If you administer this site, see the server log for details.</p>\n",
+		html.EscapeString(clientIPHeader))
+}
+
 func rootHandler(w http.ResponseWriter, req *http.Request) {
+	ip, err := clientIP(req)
+	if err != nil {
+		log.Printf("rejecting request: %v (check the proxy sets %s to one client IP)", err, clientIPHeader)
+		proxyMisconfigured(w)
+		return
+	}
+
 	var status string
-	username, rateLimited := usernameIfAuthenticated(req)
+	username, rateLimited := usernameIfAuthenticated(req, ip)
 	login := req.Header.Get("X-Simpleauth-Login") == "true"
 
 	if username == "" {
@@ -492,7 +527,6 @@ func rootHandler(w http.ResponseWriter, req *http.Request) {
 			}
 			w.Header().Set("Set-Cookie", cookieValue)
 			if ipAllowlist != nil && ipAllowlistUsers[username] {
-				ip := clientIP(req)
 				ipAllowlist.Add(ip, username)
 				log.Printf("ip allowlisted ip:%s username:%s", ip, username)
 			}
@@ -507,10 +541,9 @@ func rootHandler(w http.ResponseWriter, req *http.Request) {
 	}
 
 	if verbose {
-		addr := clientIP(req)
 		forwardedFor := req.Header.Get("X-Forwarded-For")
 		debugf("auth attempt - client:%s forwarded:%s method:%s path:%s login:%v status:%s",
-			addr, forwardedFor, req.Method, req.URL.Path, login, status)
+			ip, forwardedFor, req.Method, req.URL.Path, login, status)
 	}
 
 	w.Header().Set("Content-Type", "text/html")

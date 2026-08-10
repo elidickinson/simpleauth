@@ -71,6 +71,8 @@ func setupGlobals(t *testing.T) func() {
 }
 
 // TestClientIP tests IP extraction from request headers and RemoteAddr.
+// A declared proxy that fails to identify the client is an error, not a
+// fallback to the proxy's own address.
 func TestClientIP(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -78,14 +80,16 @@ func TestClientIP(t *testing.T) {
 		remoteAddr string
 		trusted    bool
 		want       string
+		wantErr    bool
 	}{
-		{"trusted proxy header takes priority", "10.0.0.1", "192.168.1.1:12345", true, "10.0.0.1"},
-		{"untrusted proxy header ignored", "10.0.0.1", "192.168.1.1:12345", false, "192.168.1.1"},
-		{"falls back to RemoteAddr host", "", "192.168.1.1:12345", false, "192.168.1.1"},
-		{"IPv6 RemoteAddr", "", "[::1]:12345", false, "::1"},
-		{"no port in RemoteAddr", "", "192.168.1.1", false, "192.168.1.1"},
-		{"multi-value header ignored", "10.0.0.1, 10.0.0.2", "192.168.1.1:12345", true, "192.168.1.1"},
-		{"invalid header ignored", "not-an-ip", "192.168.1.1:12345", true, "192.168.1.1"},
+		{"trusted proxy header takes priority", "10.0.0.1", "192.168.1.1:12345", true, "10.0.0.1", false},
+		{"untrusted proxy header ignored", "10.0.0.1", "192.168.1.1:12345", false, "192.168.1.1", false},
+		{"direct client, no header", "", "192.168.1.1:12345", false, "192.168.1.1", false},
+		{"IPv6 RemoteAddr", "", "[::1]:12345", false, "::1", false},
+		{"no port in RemoteAddr", "", "192.168.1.1", false, "192.168.1.1", false},
+		{"trusted proxy sent no header", "", "192.168.1.1:12345", true, "", true},
+		{"trusted proxy sent multi-value header", "10.0.0.1, 10.0.0.2", "192.168.1.1:12345", true, "", true},
+		{"trusted proxy sent invalid header", "not-an-ip", "192.168.1.1:12345", true, "", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -103,10 +107,53 @@ func TestClientIP(t *testing.T) {
 			if tc.headerIP != "" {
 				req.Header.Set(clientIPHeader, tc.headerIP)
 			}
-			if got := clientIP(req); got != tc.want {
+			got, err := clientIP(req)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("clientIP() = %q, nil error; want error", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("clientIP() error = %v, want nil", err)
+			}
+			if got != tc.want {
 				t.Errorf("clientIP() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestProxyMisconfiguredRejectsRequest verifies that a declared proxy which
+// doesn't identify the client gets a 500 with a visible explanation, rather
+// than silently attributing every request to the proxy.
+func TestProxyMisconfiguredRejectsRequest(t *testing.T) {
+	cleanup := setupGlobals(t)
+	defer cleanup()
+	_, ipNet, err := net.ParseCIDR("172.28.0.0/16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trustedProxies = []*net.IPNet{ipNet}
+
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "172.28.0.9:40000"
+	req.SetBasicAuth("testuser", "testpass") // correct credentials
+	req.Header.Set("X-Simpleauth-Login", "true")
+	w := httptest.NewRecorder()
+	rootHandler(w, req)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500", w.Code)
+	}
+	if body := w.Body.String(); !strings.Contains(body, clientIPHeader) {
+		t.Errorf("body does not name the missing header: %q", body)
+	}
+	if w.Header().Get("Set-Cookie") != "" {
+		t.Error("issued a cookie despite rejecting the request")
+	}
+	if len(authFailures) != 0 {
+		t.Errorf("recorded rate-limiter state for an unattributable request: %v", authFailures)
 	}
 }
 
@@ -581,7 +628,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "valid inline users",
 			cfg: Config{
-				Server:   ServerConfig{Listen: ":8080", Lifespan: "1h"},
+				Server:   ServerConfig{Listen: ":8080", Lifespan: "1h", TrustedProxies: []string{"127.0.0.1/32"}},
 				Users:    UsersConfig{Inline: []UserEntry{{Name: "admin", Hash: "$5$test"}}},
 				Security: SecurityConfig{SecretFile: "/etc/key"},
 			},
@@ -590,7 +637,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "no users source",
 			cfg: Config{
-				Server:   ServerConfig{Lifespan: "1h"},
+				Server:   ServerConfig{Lifespan: "1h", TrustedProxies: []string{"127.0.0.1/32"}},
 				Security: SecurityConfig{SecretFile: "/etc/key"},
 			},
 			wantErr: true,
@@ -598,7 +645,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "both secret_file and secret_env set",
 			cfg: Config{
-				Server:   ServerConfig{Lifespan: "1h"},
+				Server:   ServerConfig{Lifespan: "1h", TrustedProxies: []string{"127.0.0.1/32"}},
 				Users:    UsersConfig{File: "/etc/passwd"},
 				Security: SecurityConfig{SecretFile: "/etc/key", SecretEnv: "SOME_ENV"},
 			},
@@ -607,7 +654,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "secret_env set but env var empty",
 			cfg: Config{
-				Server:   ServerConfig{Lifespan: "1h"},
+				Server:   ServerConfig{Lifespan: "1h", TrustedProxies: []string{"127.0.0.1/32"}},
 				Users:    UsersConfig{File: "/etc/passwd"},
 				Security: SecurityConfig{SecretEnv: "MISSING_ENV"},
 			},
@@ -616,7 +663,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "both secret_file and secret_env unset",
 			cfg: Config{
-				Server:   ServerConfig{Lifespan: "1h"},
+				Server:   ServerConfig{Lifespan: "1h", TrustedProxies: []string{"127.0.0.1/32"}},
 				Users:    UsersConfig{File: "/etc/passwd"},
 				Security: SecurityConfig{},
 			},
@@ -625,7 +672,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "invalid lifespan",
 			cfg: Config{
-				Server:   ServerConfig{Lifespan: "bad"},
+				Server:   ServerConfig{Lifespan: "bad", TrustedProxies: []string{"127.0.0.1/32"}},
 				Users:    UsersConfig{File: "/etc/passwd"},
 				Security: SecurityConfig{SecretFile: "/etc/key"},
 			},
@@ -634,7 +681,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "negative lifespan",
 			cfg: Config{
-				Server:   ServerConfig{Lifespan: "-1h"},
+				Server:   ServerConfig{Lifespan: "-1h", TrustedProxies: []string{"127.0.0.1/32"}},
 				Users:    UsersConfig{File: "/etc/passwd"},
 				Security: SecurityConfig{SecretFile: "/etc/key"},
 			},
@@ -643,7 +690,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "ip_allowlist.ttl without users",
 			cfg: Config{
-				Server:   ServerConfig{Lifespan: "1h"},
+				Server:   ServerConfig{Lifespan: "1h", TrustedProxies: []string{"127.0.0.1/32"}},
 				Users:    UsersConfig{File: "/etc/passwd"},
 				IPAllow:  IPAllowConfig{TTL: "24h"},
 				Security: SecurityConfig{SecretFile: "/etc/key"},
@@ -653,7 +700,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "ip_allowlist invalid ttl",
 			cfg: Config{
-				Server:   ServerConfig{Lifespan: "1h"},
+				Server:   ServerConfig{Lifespan: "1h", TrustedProxies: []string{"127.0.0.1/32"}},
 				Users:    UsersConfig{File: "/etc/passwd"},
 				IPAllow:  IPAllowConfig{Users: []string{"admin"}, TTL: "bad"},
 				Security: SecurityConfig{SecretFile: "/etc/key"},
@@ -663,7 +710,7 @@ func TestValidate(t *testing.T) {
 		{
 			name: "ip_allowlist negative ttl",
 			cfg: Config{
-				Server:   ServerConfig{Lifespan: "1h"},
+				Server:   ServerConfig{Lifespan: "1h", TrustedProxies: []string{"127.0.0.1/32"}},
 				Users:    UsersConfig{File: "/etc/passwd"},
 				IPAllow:  IPAllowConfig{Users: []string{"admin"}, TTL: "-1h"},
 				Security: SecurityConfig{SecretFile: "/etc/key"},
@@ -678,6 +725,24 @@ func TestValidate(t *testing.T) {
 				Security: SecurityConfig{SecretFile: "/etc/key"},
 			},
 			wantErr: true,
+		},
+		{
+			name: "empty trusted_proxies",
+			cfg: Config{
+				Server:   ServerConfig{Lifespan: "1h"},
+				Users:    UsersConfig{File: "/etc/passwd"},
+				Security: SecurityConfig{SecretFile: "/etc/key"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "trusted_proxies accepts a CIDR range",
+			cfg: Config{
+				Server:   ServerConfig{Lifespan: "1h", TrustedProxies: []string{"172.28.0.0/16", "::1"}},
+				Users:    UsersConfig{File: "/etc/passwd"},
+				Security: SecurityConfig{SecretFile: "/etc/key"},
+			},
+			wantErr: false,
 		},
 	}
 
