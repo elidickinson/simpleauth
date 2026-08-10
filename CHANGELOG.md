@@ -17,6 +17,7 @@
 - Non-bcrypt or corrupt hashes are rejected at startup with a line number, instead of loading and silently denying authentication at runtime.
 - Basic-auth rate limiting is now per source IP (was per IP+username): attackers can no longer bypass it by rotating usernames. Unknown-username attempts don't count against the limit.
 - Hash generation no longer silently falls back to 5,000 rounds; bcrypt cost 12 is explicit and fixed.
+- `cmd/crypt` prompts for the password (echo off) or reads it via `-password-stdin`, instead of taking it as an argv that leaks into shell history / `ps`.
 - Inline `plain` passwords are now hashed with bcrypt at startup (previously sha256-crypt).
 
 ### Migration

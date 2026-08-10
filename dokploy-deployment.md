@@ -34,7 +34,7 @@ Generate secrets and create config:
 openssl rand 64 > simpleauth.key
 
 # Create a user
-go run ./cmd/crypt admin yourpassword > passwd
+go run ./cmd/crypt admin > passwd   # prompts for the password with echo off
 
 # Option A: Start from scratch
 cat > config.toml <<'EOF'

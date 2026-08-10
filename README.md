@@ -76,7 +76,7 @@ Two ways to define users:
    admin:$2a$12$...
    user2:$2a$12$...
    ```
-   Hashes are bcrypt. Generate with `go run ./cmd/crypt username password`, or use `htpasswd -B` — `$2y$`/`$2b$` hashes (htpasswd, passlib) work as-is. Anything that isn't a valid bcrypt hash (e.g. old `$5$` sha256-crypt) is rejected at startup with a line number.
+   Hashes are bcrypt. Generate with `go run ./cmd/crypt username` (you'll be prompted for the password; nothing echoes), or use `htpasswd -B` — `$2y$`/`$2b$` hashes (htpasswd, passlib) work as-is. Anything that isn't a valid bcrypt hash (e.g. old `$5$` sha256-crypt) is rejected at startup with a line number.
 
 2. **Inline** (for testing): `users.inline` array in TOML
    ```toml
@@ -138,7 +138,7 @@ openssl rand 64 > simpleauth.key
 # For env-based secret (security.secret_env): base64-encoded
 openssl rand -base64 64  # copy this output to SIMPLEAUTH_SECRET env var
 
-go run ./cmd/crypt admin yourpassword > passwd
+go run ./cmd/crypt admin > passwd   # prompts for the password with echo off
 
 # Run with file-based config (simplest for Docker Compose)
 docker run -d \
