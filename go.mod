@@ -1,7 +1,8 @@
 module git.woozle.org/neale/simpleauth
 
-go 1.21
+go 1.25.0
 
-require github.com/GehirnInc/crypt v0.0.0-20230320061759-8cc1b52080c5
-
-require github.com/BurntSushi/toml v1.3.2
+require (
+	github.com/BurntSushi/toml v1.3.2
+	golang.org/x/crypto v0.54.0
+)

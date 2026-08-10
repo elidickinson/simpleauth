@@ -11,10 +11,11 @@ client_ip_header = "X-Simpleauth-Client-IP"
 secret_env = "SIMPLEAUTH_SECRET"
 
 [users]
-# Inline users (hashes generated with `go run ./cmd/crypt`)
+# Inline users (bcrypt hashes generated with `go run ./cmd/crypt`)
+# This hash is the password "admin" — replace before any real deployment.
 [[users.inline]]
 name = "admin"
-hash = "$5$rounds=535000$YqH7sB4YZa7KOuG/$R8TkMFI5wi9BffSHr.8anWVCKPRkEEKM2t6k.jji/v7"
+hash = "$2a$12$5Lvtd2tDNiQ.ghyfPtX94.191G/oekg3nLRZ639o0GaZCVdKPQQau"
 
 [[users.inline]]
 name = "dev"

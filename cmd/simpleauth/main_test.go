@@ -13,8 +13,7 @@ import (
 
 	"git.woozle.org/neale/simpleauth/pkg/ipallow"
 	"git.woozle.org/neale/simpleauth/pkg/token"
-	"github.com/GehirnInc/crypt"
-	_ "github.com/GehirnInc/crypt/sha256_crypt"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // testSecret is a 64-byte secret for testing.
@@ -38,9 +37,8 @@ func setupGlobals(t *testing.T) func() {
 	prevTrustedProxies := trustedProxies
 	prevAuthFailures := authFailures
 
-	// Generate a password hash for "testuser" / "testpass"
-	c := crypt.SHA256.New()
-	hash, err := c.Generate([]byte("testpass"), nil)
+	// Generate a bcrypt hash for "testuser" / "testpass"
+	hash, err := bcrypt.GenerateFromPassword([]byte("testpass"), bcryptCost)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +46,7 @@ func setupGlobals(t *testing.T) func() {
 	secret = testSecret
 	cookieName = DefaultCookieName
 	lifespan = 24 * time.Hour
-	cryptedPasswords = map[string]string{"testuser": hash}
+	cryptedPasswords = map[string]string{"testuser": string(hash)}
 	loginHtml = []byte("<html>login</html>")
 	verbose = false
 	ipAllowlist = nil
@@ -272,6 +270,60 @@ func TestBasicAuthSuccessDoesNotClearFailureCount(t *testing.T) {
 	}
 }
 
+// TestRateLimitIsPerIP verifies the limiter keys on client IP alone: rotating
+// usernames does not reset the count, and unknown-username attempts (which
+// cannot succeed) do not consume the budget.
+func TestRateLimitIsPerIP(t *testing.T) {
+	cleanup := setupGlobals(t)
+	defer cleanup()
+
+	// Unknown-username attempts must not count: exceed the limit with them,
+	// a real user's good password must still get in.
+	for i := 0; i < authFailureLimit+3; i++ {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = "192.0.2.30:12345"
+		req.SetBasicAuth("nosuchuser", "whatever")
+		w := httptest.NewRecorder()
+		rootHandler(w, req)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("unknown-user attempt %d status = %d, want 401", i+1, w.Code)
+		}
+	}
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "192.0.2.30:12345"
+	req.SetBasicAuth("testuser", "testpass")
+	req.Header.Set("X-Simpleauth-Login", "true")
+	w := httptest.NewRecorder()
+	rootHandler(w, req)
+	if w.Code != http.StatusTeapot {
+		t.Fatalf("good password after unknown-username noise: status = %d, want 418", w.Code)
+	}
+
+	// Rotating usernames must not reset the limit: spread failures across
+	// distinct known usernames from one IP, then a further attempt must be 429.
+	cryptedPasswords["user2"], _ = hashPassword("pw2")
+	cryptedPasswords["user3"], _ = hashPassword("pw3")
+	users := []string{"testuser", "user2", "user3", "testuser", "user2"}
+	for i, u := range users {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = "192.0.2.40:12345"
+		req.SetBasicAuth(u, "wrongpassword")
+		w := httptest.NewRecorder()
+		rootHandler(w, req)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d (%s) status = %d, want 401", i+1, u, w.Code)
+		}
+	}
+	req = httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "192.0.2.40:12345"
+	req.SetBasicAuth("user3", "pw3") // even a correct password is throttled now
+	w = httptest.NewRecorder()
+	rootHandler(w, req)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("after rotating usernames: status = %d, want 429", w.Code)
+	}
+}
+
 // TestIPAllowlistRoundTrip tests the full IP allowlist flow:
 // 1. Login as an allowlist user → IP gets stored
 // 2. Subsequent request from same IP with no credentials → 200
@@ -402,9 +454,8 @@ func TestIPAllowlistNotTriggeredForRegularUser(t *testing.T) {
 	defer cleanup()
 
 	// Add a second user that is NOT in the allowlist users set
-	c := crypt.SHA256.New()
-	hash, _ := c.Generate([]byte("otherpass"), nil)
-	cryptedPasswords["otheruser"] = hash
+	hash, _ := bcrypt.GenerateFromPassword([]byte("otherpass"), bcryptCost)
+	cryptedPasswords["otheruser"] = string(hash)
 
 	ipAllowlist = ipallow.New(1 * time.Hour)
 	defer ipAllowlist.Stop()
@@ -657,11 +708,15 @@ func TestValidate(t *testing.T) {
 
 // TestGetPasswords_Inline exercises all inline user entry branches.
 func TestGetPasswords_Inline(t *testing.T) {
+	validHash, err := bcrypt.GenerateFromPassword([]byte("hunter2"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Helper to avoid leaking plaintext into error messages
 	cfg := &Config{
 		Users: UsersConfig{
 			Inline: []UserEntry{
-				{Name: "admin", Hash: "$5$hash"},
+				{Name: "admin", Hash: string(validHash)},
 				{Name: "dev", Plain: "plainpass"},
 			},
 		},
@@ -673,8 +728,8 @@ func TestGetPasswords_Inline(t *testing.T) {
 	if len(passwords) != 2 {
 		t.Fatalf("got %d passwords, want 2", len(passwords))
 	}
-	if passwords["admin"] != "$5$hash" {
-		t.Errorf("admin hash = %q, want $5$hash", passwords["admin"])
+	if passwords["admin"] != string(validHash) {
+		t.Errorf("admin hash changed on load: got %q", passwords["admin"])
 	}
 	// dev's plaintext should be hashed (not stored as plain)
 	if passwords["dev"] == "plainpass" {
@@ -692,6 +747,7 @@ func TestGetPasswords_Inline(t *testing.T) {
 		{"empty name", UserEntry{Name: "", Hash: "x"}},
 		{"both set", UserEntry{Name: "a", Hash: "h", Plain: "s3cr3t"}},
 		{"neither set", UserEntry{Name: "b"}},
+		{"non-bcrypt hash", UserEntry{Name: "c", Hash: "x"}},
 	}
 	for _, tc := range errorCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -715,10 +771,10 @@ func TestLoadPasswordsFromFile(t *testing.T) {
 	passwd := path.Join(tmp, "passwd")
 	content := `# Comment line
 # Another comment
-admin:$5$rounds=535000$salt$hash123
-user2:$5$rounds=535000$anothersalt$hash456
+admin:$2a$12$abcdefghijklmnopqrstuvABCDEFGHIJKLMNOPQRSTUVWXYZ012345
+user2:$2a$12$abcdefghijklmnopqrstuvABCDEFGHIJKLMNOPQRSTUVWXYZ012345
 
-user3:$5$rounds=535000$yetanother$hash789
+user3:$2a$12$abcdefghijklmnopqrstuvABCDEFGHIJKLMNOPQRSTUVWXYZ012345
 `
 	if err := os.WriteFile(passwd, []byte(content), 0644); err != nil {
 		t.Fatal(err)
@@ -731,13 +787,86 @@ user3:$5$rounds=535000$yetanother$hash789
 	if len(got) != 3 {
 		t.Fatalf("got %d users, want 3", len(got))
 	}
-	if got["admin"] != "$5$rounds=535000$salt$hash123" {
-		t.Errorf("admin hash = %q, want $5$...hash123", got["admin"])
+	want := "$2a$12$abcdefghijklmnopqrstuvABCDEFGHIJKLMNOPQRSTUVWXYZ012345"
+	for _, u := range []string{"admin", "user2", "user3"} {
+		if got[u] != want {
+			t.Errorf("%s hash = %q, want %q", u, got[u], want)
+		}
 	}
-	if got["user2"] != "$5$rounds=535000$anothersalt$hash456" {
-		t.Errorf("user2 hash mismatch")
+}
+
+// TestBcryptMinorVersions verifies $2y$/$2b$ hashes (htpasswd -B, passlib)
+// verify as-is: x/crypto/bcrypt checks only the major version, so no
+// normalization is needed and none is done.
+func TestBcryptMinorVersions(t *testing.T) {
+	hash2a, err := bcrypt.GenerateFromPassword([]byte("pw"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got["user3"] != "$5$rounds=535000$yetanother$hash789" {
-		t.Errorf("user3 hash mismatch")
+	payload := string(hash2a)[4:]
+
+	cleanup := setupGlobals(t)
+	defer cleanup()
+
+	for _, minor := range []string{"a", "b", "y"} {
+		cryptedPasswords["u"+minor] = "$2" + minor + "$" + payload
+		if !authenticationValid("u"+minor, "pw") {
+			t.Errorf("$2%s$ hash failed to verify", minor)
+		}
+		if authenticationValid("u"+minor, "wrong") {
+			t.Errorf("$2%s$ hash accepted wrong password", minor)
+		}
+	}
+}
+
+// TestLoadPasswordsRejectsBadHashes verifies loadPasswordsFromFile fails fast
+// on non-bcrypt or corrupt hashes at startup with a line number, instead of
+// loading them and denying authentication silently at runtime.
+func TestLoadPasswordsRejectsBadHashes(t *testing.T) {
+	good, err := bcrypt.GenerateFromPassword([]byte("pw"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{"sha256-crypt", "admin:$5$rounds=535000$salt$hash\n", "non-bcrypt hash for user admin"},
+		{"truncated bcrypt", "admin:$2a$12$short\n", "non-bcrypt hash for user admin"},
+		{"garbage", "admin:notahash\n", "non-bcrypt hash for user admin"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			passwd := path.Join(t.TempDir(), "passwd")
+			if err := os.WriteFile(passwd, []byte("# ok first line\n"+tc.content), 0644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := loadPasswordsFromFile(passwd)
+			if err == nil {
+				t.Fatalf("loadPasswordsFromFile(%q) = nil error, want non-bcrypt rejection", tc.content)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("error %q does not contain %q", err.Error(), tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), "line 2") {
+				t.Errorf("error %q does not report line number 2", err.Error())
+			}
+		})
+	}
+
+	// A valid bcrypt hash in the file loads fine (sanity check).
+	passwd := path.Join(t.TempDir(), "passwd")
+	if err := os.WriteFile(passwd, []byte("good:"+string(good)+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadPasswordsFromFile(passwd); err != nil {
+		t.Errorf("loadPasswordsFromFile(valid bcrypt) = %v, want nil", err)
+	}
+
+	// Inline $5$ hashes are likewise rejected at load.
+	cfg := &Config{Users: UsersConfig{Inline: []UserEntry{{Name: "u", Hash: "$5$rounds=535000$salt$hash"}}}}
+	if _, err := cfg.getPasswords(); err == nil {
+		t.Error("getPasswords with inline $5$ hash = nil error, want rejection")
 	}
 }

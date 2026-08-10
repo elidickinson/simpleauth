@@ -18,11 +18,17 @@ import (
 	"git.woozle.org/neale/simpleauth/pkg/ipallow"
 	"git.woozle.org/neale/simpleauth/pkg/token"
 	"github.com/BurntSushi/toml"
-	"github.com/GehirnInc/crypt"
-	_ "github.com/GehirnInc/crypt/sha256_crypt"
+	"golang.org/x/crypto/bcrypt"
 )
 
+// DefaultCookieName uses the real "__Http-" cookie prefix: browsers enforce
+// Secure + HttpOnly for it, preventing JavaScript from setting or overwriting
+// the cookie (unlike the more common __Host- prefix, __Http- allows a Domain
+// attribute, which the optional X-Simpleauth-Domain feature needs).
 const DefaultCookieName = "__Http-simpleauth-token"
+
+// bcryptCost is the bcrypt work factor for hashing inline plaintext passwords at startup.
+const bcryptCost = 12
 
 const (
 	authFailureLimit  = 5
@@ -224,6 +230,9 @@ func (c *Config) getPasswords() (map[string]string, error) {
 			}
 			passwords[name] = hash
 		case u.Hash != "":
+			if _, err := bcrypt.Cost([]byte(u.Hash)); err != nil {
+				return nil, fmt.Errorf("inline user %s has non-bcrypt hash (regenerate with 'go run ./cmd/crypt')", name)
+			}
 			passwords[name] = u.Hash
 		default:
 			return nil, fmt.Errorf("inline user %s has neither plain nor hash set", name)
@@ -273,14 +282,16 @@ func loadPasswordsFromFile(path string) (map[string]string, error) {
 		if username == "" || hash == "" {
 			return nil, fmt.Errorf("invalid line %d in passwd file: empty username or hash", lineNum)
 		}
+		if _, err := bcrypt.Cost([]byte(hash)); err != nil {
+			return nil, fmt.Errorf("line %d in passwd file: non-bcrypt hash for user %s (regenerate with 'go run ./cmd/crypt')", lineNum, username)
+		}
 		passwords[username] = hash
 	}
 	return passwords, scanner.Err()
 }
 
 func hashPassword(plain string) (string, error) {
-	c := crypt.SHA256.New()
-	hash, err := c.Generate([]byte(plain), nil)
+	hash, err := bcrypt.GenerateFromPassword([]byte(plain), bcryptCost)
 	if err != nil {
 		return "", err
 	}
@@ -341,26 +352,22 @@ func clientIP(req *http.Request) string {
 }
 
 func authenticationValid(username, password string) bool {
-	c := crypt.SHA256.New()
-	if crypted, ok := cryptedPasswords[username]; ok {
-		debugf("verifying password for username:%v", username)
-		err := c.Verify(crypted, []byte(password))
-		if err == nil {
-			debugf("password verification succeeded for username:%v", username)
-			return true
-		}
-		debugf("password verification failed for username:%v error:%v", username, err)
-		if strings.Contains(err.Error(), "invalid salt") {
-			debugf("INVALID HASH FORMAT: regenerate with 'go run ./cmd/crypt'")
-		}
-	} else {
+	hash, ok := cryptedPasswords[username]
+	if !ok {
 		debugf("no hash found for username:%v", username)
+		return false
 	}
+	err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password))
+	if err == nil {
+		debugf("password verification succeeded for username:%v", username)
+		return true
+	}
+	debugf("password verification failed for username:%v error:%v", username, err)
 	return false
 }
 
-func authFailureKey(req *http.Request, username string) string {
-	return clientIP(req) + "\x00" + username
+func authFailureKey(req *http.Request) string {
+	return clientIP(req)
 }
 
 func authRateLimited(key string) bool {
@@ -409,7 +416,7 @@ func recordAuthFailure(key string) {
 func usernameIfAuthenticated(req *http.Request) (string, bool) {
 	if authUsername, authPassword, ok := req.BasicAuth(); ok {
 		authUsername = strings.ToLower(authUsername)
-		key := authFailureKey(req, authUsername)
+		key := authFailureKey(req)
 		if authRateLimited(key) {
 			debugf("basic auth rate limited username:%v", authUsername)
 			return "", true
@@ -418,7 +425,11 @@ func usernameIfAuthenticated(req *http.Request) (string, bool) {
 			debugf("basic auth succeeded username:%v", authUsername)
 			return authUsername, false
 		}
-		recordAuthFailure(key)
+		// Count failures for real users only; unknown-username attempts can't
+		// succeed, so don't let username-guessing burn the shared per-IP budget.
+		if _, known := cryptedPasswords[authUsername]; known {
+			recordAuthFailure(key)
+		}
 		debugf("basic auth failed username:%v", authUsername)
 		return "", false
 	}

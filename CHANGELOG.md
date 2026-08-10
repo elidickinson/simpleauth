@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.4.0 — bcrypt password hashing (breaking change)
+
+**2026-08-10**
+
+### Breaking changes
+
+- **SHA256-crypt hashes (`$5$`) no longer supported.** Passwords are now verified with bcrypt via the maintained `golang.org/x/crypto` (the unmaintained `GehirnInc/crypt` dependency was dropped).
+- Existing `$5$` hashes must be re-generated: `go run ./cmd/crypt username password`, or use `htpasswd -B`.
+- Docker image base bumped from Go 1.21 (EOL) to Go 1.25.
+
+### Improvements
+
+- `$2y$`/`$2b$` hashes (htpasswd `-B`, passlib, etc.) work as-is — standard tools can generate hashes. (x/crypto/bcrypt only checks the major version byte.)
+- Non-bcrypt or corrupt hashes are rejected at startup with a line number, instead of loading and silently denying authentication at runtime.
+- Basic-auth rate limiting is now per source IP (was per IP+username): attackers can no longer bypass it by rotating usernames. Unknown-username attempts don't count against the limit.
+- Hash generation no longer silently falls back to 5,000 rounds; bcrypt cost 12 is explicit and fixed.
+- Inline `plain` passwords are now hashed with bcrypt at startup (previously sha256-crypt).
+
+### Migration
+
+For each user, re-generate the hash and update your `users.file` or `users.inline`:
+
+```sh
+go run ./cmd/crypt admin yourpassword >> passwd
+# or: htpasswd -nB -C 12 admin >> passwd
+```
+`htpasswd` output is `$2y$` — fine to use as-is. A stale `$5$` hash fails fast at startup: `non-bcrypt hash for user X (regenerate with 'go run ./cmd/crypt')`.
+
 ## v0.3.0 — Config file migration (breaking change)
 
 **2026-04-18**

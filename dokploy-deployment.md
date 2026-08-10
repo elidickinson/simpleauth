@@ -77,7 +77,7 @@ Paste the contents of your local `config.toml`.
 Paste the contents of `simpleauth.key` (raw bytes, NOT base64).
 
 **File 3: `/run/secrets/passwd`**
-Paste the contents of `passwd` (htpasswd format: `admin:$5$...`).
+Paste the contents of `passwd` (bcrypt hashes: `admin:$2a$12$...`; `htpasswd -B`'s `$2y$` also works).
 
 Alternatively, use **Dokploy file secrets** to mount these files securely.
 
@@ -133,7 +133,7 @@ See `config.example.toml` for all options:
 | `server.trusted_proxies` | `[]` | Direct proxy IPs/CIDRs allowed to provide `server.client_ip_header` |
 | `security.secret_file` | (none) | Path to raw 64-byte secret file |
 | `security.secret_env` | (none) | Env var name containing base64 secret |
-| `users.file` | (none) | Path to htpasswd-format users file |
+| `users.file` | (none) | Path to users file (username:bcrypt-hash lines) |
 | `users.inline` | (none) | Inline user definitions in TOML |
 | `ip_allowlist.users` | `[]` | Usernames to auto-allowlist by IP |
 | `ip_allowlist.ttl` | `24h` | How long IP stays allowlisted |

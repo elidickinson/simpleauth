@@ -5,9 +5,11 @@ import (
 	"log"
 	"os"
 
-	"github.com/GehirnInc/crypt"
-	_ "github.com/GehirnInc/crypt/sha256_crypt"
+	"golang.org/x/crypto/bcrypt"
 )
+
+// cost 12 matches the simpleauth server's bcryptCost (main.go).
+const cost = 12
 
 func main() {
 	if len(os.Args) != 3 {
@@ -15,10 +17,9 @@ func main() {
 	}
 	username := os.Args[1]
 	password := os.Args[2]
-	c := crypt.SHA256.New()
-	if crypted, err := c.Generate([]byte(password), nil); err != nil {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), cost)
+	if err != nil {
 		log.Fatal(err)
-	} else {
-		fmt.Printf("%s:%s\n", username, crypted)
 	}
+	fmt.Printf("%s:%s\n", username, hash)
 }

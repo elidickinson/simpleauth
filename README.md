@@ -70,18 +70,18 @@ Two ways to provide the signing secret:
 
 Two ways to define users:
 
-1. **File** (htpasswd format, recommended): `users.file = "/run/secrets/passwd"`
+1. **File** (username:hash lines, recommended): `users.file = "/run/secrets/passwd"`
    ```
-   admin:$5$rounds=535000$salt$hash...
-   user2:$5$...
+   admin:$2a$12$...
+   user2:$2a$12$...
    ```
-   Generate hashes: `go run ./cmd/crypt username password`
+   Hashes are bcrypt. Generate with `go run ./cmd/crypt username password`, or use `htpasswd -B` — `$2y$`/`$2b$` hashes (htpasswd, passlib) work as-is. Anything that isn't a valid bcrypt hash (e.g. old `$5$` sha256-crypt) is rejected at startup with a line number.
 
 2. **Inline** (for testing): `users.inline` array in TOML
    ```toml
    [[users.inline]]
    name = "admin"
-   hash = "$5$..."
+   hash = "$2a$12$..."
    ```
    You can also use `plain = "password"` (hashed at startup) but don't commit this.
 
@@ -112,6 +112,8 @@ ttl = "24h"
 | `server.verbose` | `false` | Enable debug logging |
 | `server.client_ip_header` | `X-Simpleauth-Client-IP` | Header to read client IP from when direct peer is trusted |
 | `server.trusted_proxies` | `[]` | Direct proxy IPs/CIDRs allowed to provide `server.client_ip_header` |
+
+Serve simpleauth over HTTPS. The default cookie name's `__Http-` prefix requires the `Secure` flag set from a secure page, so browsers that support the prefix silently discard the session cookie over plain HTTP (except `localhost`), causing a login loop with no server-side error. Terminating TLS at a proxy satisfies this.
 
 # Docker Deployment
 
